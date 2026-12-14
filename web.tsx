@@ -6,7 +6,7 @@ import { GridComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 import {
-  Activity,
+  Hourglass,
   Users,
   ClipboardList,
   Stethoscope,
@@ -61,7 +61,7 @@ function Header({ hospital = "โรงพยาบาลวังทอง", de
     <header>
       <section>
         <a className="brand" href="/">
-          <Activity size={36} />
+          <Hourglass size={36} />
           <div>
             {hospital}
             <small>OPD Waiting Time</small>
