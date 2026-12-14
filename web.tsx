@@ -1,0 +1,1146 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import * as echarts from "echarts/core";
+import { LineChart } from "echarts/charts";
+import { GridComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
+import {
+  Activity,
+  Users,
+  ClipboardList,
+  Stethoscope,
+  Pill,
+  Maximize,
+  Lock,
+  RefreshCw,
+  ArrowLeft,
+  LogOut,
+  Clock3,
+} from "lucide-react";
+import "@fontsource/sarabun/400.css";
+import "@fontsource/sarabun/600.css";
+import "./style.css";
+const path = location.pathname;
+const iso = (offset = 0) =>
+  new Date(Date.now() + 7 * 3600000 + offset * 86400000)
+    .toISOString()
+    .slice(0, 10);
+const dateText = (s: string) =>
+  new Date(s).toLocaleDateString("th-TH", {
+    day: "numeric",
+    month: "short",
+    timeZone: "Asia/Bangkok",
+  });
+const when = (s) =>
+  s
+    ? new Date(s).toLocaleString("th-TH", {
+        timeZone: "Asia/Bangkok",
+        dateStyle: "short",
+        timeStyle: "short",
+      })
+    : "—";
+async function api(url, body?: any) {
+  const r = await fetch(
+    "/api/" + url,
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-WT": "1" },
+          body: JSON.stringify(body),
+        },
+  );
+  if (r.status === 401 && path.startsWith("/admin")) location.replace("/login");
+  if (!r.ok)
+    throw Error((await r.json().catch(() => ({}))).detail || "ติดต่อระบบไม่ได้");
+  return r.json();
+}
+function Header({ hospital = "โรงพยาบาลวังทอง", demo = false }) {
+  return (
+    <header>
+      <section>
+        <a className="brand" href="/">
+          <Activity size={36} />
+          <div>
+            {hospital}
+            <small>OPD Waiting Time</small>
+          </div>
+        </a>
+        {demo && <strong>ข้อมูลจำลอง</strong>}
+        <span className="space" />
+        {path === "/" ? (
+          <>
+            <button
+              title="เต็มหน้าจอ"
+              onClick={() =>
+                document.fullscreenElement
+                  ? document.exitFullscreen()
+                  : document.documentElement.requestFullscreen()
+              }
+            >
+              <Maximize size={18} />
+            </button>
+            <a href="/admin">
+              <Lock size={16} /> ผู้ดูแลระบบ
+            </a>
+          </>
+        ) : (
+          <>
+            <a href="/">
+              <ArrowLeft size={18} />
+              Dashboard
+            </a>
+            {path.startsWith("/admin") && (
+              <button
+                onClick={async () => {
+                  await api("logout", {});
+                  location.assign("/");
+                }}
+              >
+                <LogOut size={17} />
+                ออกจากระบบ
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    </header>
+  );
+}
+function Login() {
+  const [error, E] = useState("");
+  return (
+    <>
+      <Header />
+      <form
+        className="login"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            await api("login", {
+              password: new FormData(e.currentTarget).get("password"),
+            });
+            location.replace("/admin");
+          } catch (e) {
+            E(e.message);
+          }
+        }}
+      >
+        <Lock />
+        <h1>ผู้ดูแลระบบ</h1>
+        <label>
+          รหัสผ่าน
+          <input
+            autoFocus
+            required
+            name="password"
+            type="password"
+            autoComplete="current-password"
+          />
+        </label>
+        <p>{error}</p>
+        <button className="primary">เข้าสู่ระบบ</button>
+      </form>
+    </>
+  );
+}
+type Row = {
+  code: string;
+  name: string;
+  group: string;
+  count: number;
+  total: number[];
+  n: number[];
+};
+function summary(rows: Row[]) {
+  const sum = (fn) => rows.reduce((v, r) => v + fn(r), 0);
+  return [
+    sum((r) => r.count),
+    ...[0, 1, 2].map((i) => {
+      const n = sum((r) => r.n[i]);
+      return n ? Math.round(sum((r) => r.total[i]) / n) : null;
+    }),
+  ];
+}
+const titles = ["ผู้รับบริการ", "รอคัดกรอง", "รอพบแพทย์", "รอรับยา"];
+const colors = ["#008576", "#3b62bd", "#d78224"];
+function Trend({ days }) {
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const chart = echarts.init(el.current);
+    chart.setOption({
+      animation: false,
+      color: colors,
+      textStyle: { fontFamily: "Sarabun" },
+      tooltip: { trigger: "axis", renderMode: "richText" },
+      grid: { left: 38, right: 24, top: 25, bottom: 36 },
+      xAxis: {
+        type: "category",
+        data: days.map((d) => dateText(d.day)),
+        axisTick: { show: false },
+        axisLine: { show: false },
+      },
+      yAxis: {
+        type: "value",
+        min: 0,
+        splitLine: { lineStyle: { color: "#e6eeef" } },
+      },
+      series: colors.map((c, i) => ({
+        type: "line",
+        name: titles[i + 1],
+        data: days.map((d) => summary(d.stats)[i + 1]),
+        symbol: "circle",
+        symbolSize: 7,
+        lineStyle: { width: 3 },
+        smooth: 0.2,
+      })),
+    });
+    const ro = new ResizeObserver(() => chart.resize());
+    ro.observe(el.current);
+    return () => {
+      ro.disconnect();
+      chart.dispose();
+    };
+  }, [days]);
+  return <div ref={el} style={{ height: 248 }} />;
+}
+function Dates({ a, b, A, B }) {
+  return (
+    <div className="row">
+      <input
+        aria-label="ตั้งแต่"
+        type="date"
+        max={iso()}
+        value={a}
+        onChange={(e) => A(e.target.value)}
+      />{" "}
+      ถึง{" "}
+      <input
+        aria-label="ถึง"
+        type="date"
+        value={b}
+        max={iso()}
+        onChange={(e) => B(e.target.value)}
+      />
+    </div>
+  );
+}
+function Dashboard() {
+  const [a, A] = useState(iso()),
+    [b, B] = useState(iso()),
+    [preset, P] = useState("วันนี้"),
+    [dept, D] = useState(""),
+    [group, G] = useState(""),
+    [data, S] = useState<any>(),
+    [error, E] = useState(""),
+    [reload, R] = useState(0);
+  useEffect(() => {
+    let active = true,
+      t;
+    async function load() {
+      try {
+        if (!a || !b || a > b) throw Error("กรุณาเลือกช่วงวันที่ให้ถูกต้อง");
+        const result = await api("dashboard?start=" + a + "&end=" + b);
+        if (active) {
+          S(result);
+          E("");
+        }
+      } catch (e) {
+        if (active) E(e.message);
+      } finally {
+        if (active)
+          t = setTimeout(() => {
+            if (preset !== "กำหนดเอง" && b !== iso()) choose(preset);
+            else load();
+          }, 60000);
+      }
+    }
+    load();
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
+  }, [a, b, reload, preset]);
+  function choose(v) {
+    P(v);
+    if (v === "กำหนดเอง") return;
+    B(iso());
+    A(
+      v === "เดือนนี้"
+        ? iso().slice(0, 8) + "01"
+        : v === "ปีนี้"
+          ? iso().slice(0, 4) + "-01-01"
+          : v === "7 วัน"
+            ? iso(-6)
+            : iso(),
+    );
+  }
+  const [view, V] = useState("spc"),
+    [scope, F] = useState("send");
+  function visible(d) {
+    return d.stats
+      .filter(
+        (r) =>
+          scope === "all" ||
+          (scope === "send"
+            ? r.submit !== false
+            : scope === "local"
+              ? r.submit === false
+              : scope === "OPD"
+                ? ["01", "02", "04", "05", "08"].includes(r.code) &&
+                  r.submit !== false
+                : scope === "health"
+                  ? ["057", "042", "016", "021", "079", "025", "020"].includes(
+                      r.source,
+                    )
+                  : r.source === scope),
+      )
+      .map((r) =>
+        view === "ksk" && r.source ? { ...r, code: r.source, name: r.room } : r,
+      );
+  }
+  const all: Row[] = data?.days.flatMap(visible) || [];
+  const depts = [...new Map(all.map((r) => [r.code, r.name])).entries()];
+  const days = (data?.days || []).map((d) => ({
+    ...d,
+    stats: visible(d).filter(
+      (r) => (!dept || dept === r.code) && r.group.startsWith(group),
+    ),
+  }));
+  const rows: Row[] = days.flatMap((d) => d.stats),
+    values = summary(rows),
+    last = days.at(-1)?.time;
+  const grade = (n, i) =>
+    n == null
+      ? ""
+      : n <= data.goals[i - 1]
+        ? "good"
+        : n <= data.goals[i - 1] * 1.2
+          ? "warn"
+          : "bad";
+  const split = summary(rows.filter((r) => r.group[0] === "A"))[0];
+  const pct = values[0] ? Math.round((100 * split) / values[0]) : 0;
+  function table(list) {
+    return (
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              {list[0] &&
+                ["รายการ", ...titles].map((t) => <th key={t}>{t}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {list.map(([name, match]) => (
+              <tr key={name}>
+                <td>{name}</td>
+                {summary(rows.filter(match)).map((x, i) => (
+                  <td key={i} className={i ? grade(x, i) : ""}>
+                    {x ?? "—"}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Header hospital={data?.hospital} demo={data?.demo} />
+      <main>
+        <div className="row">
+          <h1>ระยะเวลารอคอยผู้ป่วยนอก</h1>
+          <span className="space" />
+          <small>
+            <Clock3 size={16} /> อัปเดต {when(last)}
+          </small>
+          <button title="โหลดใหม่" onClick={() => R(reload + 1)}>
+            <RefreshCw size={16} />
+          </button>
+        </div>
+        <div className="row filters">
+          {["วันนี้", "7 วัน", "เดือนนี้", "ปีนี้", "กำหนดเอง"].map((v) => (
+            <button
+              key={v}
+              className={preset === v ? "primary" : ""}
+              onClick={() => choose(v)}
+            >
+              {v}
+            </button>
+          ))}
+          <span className="space" />
+          <select
+            aria-label="ขอบเขต"
+            value={scope}
+            onChange={(e) => {
+              F(e.target.value);
+              D("");
+            }}
+          >
+            <option value="send">ชุดส่ง สสจ. ที่แสดง</option>
+            <option value="all">ทุกบริการ</option>
+            <option value="OPD">OPD ปกติ</option>
+            <option value="health">ส่งเสริมสุขภาพ</option>
+            <option value="local">เฉพาะภายใน</option>
+            <option value="073">Telemed</option>
+            <option value="051">ส่งยาที่บ้าน</option>
+            <option value="011">ER 011</option>
+          </select>
+          <select
+            aria-label="มุมมอง"
+            value={view}
+            onChange={(e) => {
+              V(e.target.value);
+              D("");
+            }}
+          >
+            <option value="spc">แผนก SPC</option>
+            <option value="ksk">ห้องตรวจ KSK</option>
+          </select>
+          <select
+            aria-label="แผนก"
+            value={dept}
+            onChange={(e) => D(e.target.value)}
+          >
+            <option value="">ทุกแผนก</option>
+            {depts.map(([k, n]) => (
+              <option key={k} value={k}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="กลุ่ม"
+            value={group}
+            onChange={(e) => G(e.target.value)}
+          >
+            <option value="">ทุกกลุ่ม</option>
+            <option value="A">ผู้ป่วยนัด</option>
+            <option value="W">Walk-in</option>
+            {"A1 A2 A3 A4 W1 W2 W3 W4".split(" ").map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        </div>
+        {preset === "กำหนดเอง" && <Dates {...{ a, b, A, B }} />}
+        {error ? (
+          <p className="bad">{error}</p>
+        ) : !data ? (
+          <p>กำลังโหลด…</p>
+        ) : (
+          <>
+            {(data.failed || days.some((d) => d.warning) || !rows.length) && (
+              <p className="notice">
+                {data.failed ? "ดึงข้อมูลล่าสุดไม่สำเร็จ • " : ""}
+                {!rows.length
+                  ? "ยังไม่มีข้อมูลในช่วงนี้"
+                  : "โปรดตรวจสอบข้อมูลที่ยังไม่ครบหรือค้างอยู่"}
+              </p>
+            )}
+            <section className="metrics">
+              {[Users, ClipboardList, Stethoscope, Pill].map((Icon, i) => (
+                <div key={i}>
+                  <small>
+                    <Icon
+                      size={20}
+                      color={i ? colors[i - 1] : "currentColor"}
+                    />
+                    {titles[i]}
+                  </small>
+                  <b>
+                    {rows.length ? (values[i]?.toLocaleString() ?? "—") : "—"}
+                  </b>{" "}
+                  {i ? "นาที" : "ครั้ง"}
+                  {i ? (
+                    <small className={grade(values[i], i)}>
+                      {values[i] == null
+                        ? "ไม่มีเวลาบันทึก"
+                        : { good: "ตามเกณฑ์", warn: "เฝ้าระวัง", bad: "เกินเกณฑ์" }[
+                            grade(values[i], i)
+                          ]}{" "}
+                      · เป้า ≤ {data.goals[i - 1]}
+                    </small>
+                  ) : (
+                    <small>
+                      {dateText(a)}
+                      {b !== a ? " – " + dateText(b) : ""}
+                    </small>
+                  )}
+                </div>
+              ))}
+            </section>
+            <div className="grid">
+              <article>
+                <h2>
+                  {days.length > 1 ? "แนวโน้มรายวัน" : "เวลารอเฉลี่ยแต่ละจุด"}{" "}
+                  <small>นาที</small>
+                </h2>
+                {days.length > 1 ? (
+                  <>
+                    <div className="row">
+                      {colors.map((c, i) => (
+                        <small key={c} style={{ color: c }}>
+                          ● {titles[i + 1]}
+                        </small>
+                      ))}
+                    </div>
+                    <Trend days={days} />
+                  </>
+                ) : (
+                  colors.map((c, i) => (
+                    <div className="bar" key={c}>
+                      <span>{titles[i + 1]}</span>
+                      <div>
+                        <div
+                          style={{
+                            background: c,
+                            width:
+                              (100 * (values[i + 1] || 0)) /
+                                Math.max(60, ...values.slice(1)) +
+                              "%",
+                          }}
+                        />
+                      </div>
+                      <b>{values[i + 1] ?? "—"}</b>
+                    </div>
+                  ))
+                )}
+              </article>
+              <article>
+                <h2>สัดส่วนผู้รับบริการ</h2>
+                <div
+                  className="donut"
+                  style={{
+                    background: values[0]
+                      ? "conic-gradient(#008576 " + pct + "%, #94b6eb 0)"
+                      : "#edf1f4",
+                  }}
+                >
+                  <div>
+                    <b>{values[0] ? pct + "%" : "—"}</b>ผู้ป่วยนัด
+                  </div>
+                </div>
+                <div className="row spread">
+                  <span>
+                    <span style={{ color: "#008576" }}>●</span> ผู้ป่วยนัด{" "}
+                    <b>{split}</b>
+                  </span>
+                  <span>
+                    <span style={{ color: "#94b6eb" }}>●</span> Walk-in{" "}
+                    <b>{values[0] - split}</b>
+                  </span>
+                </div>
+              </article>
+            </div>
+            <article>
+              <h2>
+                เปรียบเทียบรายแผนก <small>ครั้ง / นาที</small>
+              </h2>
+              {table(
+                depts
+                  .filter(([c]) => !dept || c === dept)
+                  .map(([c, n]) => [n, (r) => r.code === c]),
+              )}
+            </article>
+            <article>
+              <h2>
+                กลุ่มผู้ป่วยตามเวลาลงทะเบียน <small>ครั้ง / นาที</small>
+              </h2>
+              {table(
+                "A1 A2 A3 A4 W1 W2 W3 W4"
+                  .split(" ")
+                  .filter((g) => g.startsWith(group))
+                  .map((g) => [
+                    g +
+                      " · " +
+                      (g[0] === "A" ? "นัด" : "Walk-in") +
+                      " " +
+                      (+g[1] % 2 ? "เช้า" : "บ่าย") +
+                      (+g[1] > 2 ? " · ตรวจเพิ่ม" : " · ไม่ตรวจเพิ่ม"),
+                    (r) => r.group === g,
+                  ]),
+              )}
+            </article>
+          </>
+        )}
+      </main>
+    </>
+  );
+}
+
+const status = {
+  simulated: "จำลองสำเร็จ",
+  unknown: "ยังยืนยันไม่ได้",
+  pending: "รอตรวจสอบ",
+  ok: "สำเร็จ",
+  failed: "ผิดพลาด",
+  review: "ตรวจสอบข้อมูล",
+  blocked: "ระงับ",
+  updated: "แก้ไขแล้ว",
+};
+function History({ items }) {
+  return items.map((x) => (
+    <details key={x.id}>
+      <summary>
+        {when(x.at)} · {x.kind} · {x.day} · {status[x.status] || x.status}
+      </summary>
+      <pre>{JSON.stringify(x.data, null, 2)}</pre>
+    </details>
+  ));
+}
+function Admin() {
+  const [a, A] = useState(iso(-7)),
+    [b, B] = useState(iso(-1)),
+    [day, Y] = useState(iso(-1)),
+    [d, D] = useState<any>(),
+    [p, P] = useState<any>(),
+    [msg, M] = useState(""),
+    [busy, W] = useState(false);
+  const cfg = d?.config;
+  const set = (x) => D({ ...d, config: { ...cfg, ...x } });
+  const load = async () => D(await api("admin?start=" + a + "&end=" + b));
+  async function run(fn) {
+    W(true);
+    M("");
+    try {
+      await fn();
+    } catch (e) {
+      M(e.message);
+    } finally {
+      W(false);
+    }
+  }
+  useEffect(() => {
+    run(load);
+  }, []);
+  const preview = async () => {
+    P(null);
+    P(await api("prepare?day=" + day, {}));
+  };
+  return (
+    <>
+      <Header hospital={cfg?.hospital} demo={d?.demo} />
+      <main>
+        <h1>จัดการระบบ</h1>
+        <nav className="row">
+          {[
+            ["", "ภาพรวมและประมวลผล"],
+            ["/submissions", "ส่งข้อมูล สสจ."],
+            ["/database", "ฐานข้อมูล HOSxP"],
+            ["/settings", "ตั้งค่าระบบ"],
+          ].map(([link, title]) => (
+            <a
+              key={link}
+              className={path === "/admin" + link ? "primary" : ""}
+              href={"/admin" + link}
+            >
+              {title}
+            </a>
+          ))}
+        </nav>
+        {(busy || msg) && (
+          <p role="status" className="notice">
+            {busy ? "กำลังดำเนินการ…" : msg}
+          </p>
+        )}
+        {d && (
+          <fieldset disabled={busy}>
+            {path.endsWith("database") ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = e.currentTarget;
+                  const data = Object.fromEntries(new FormData(f));
+                  const save =
+                    (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                      "value",
+                    ) === "save";
+                  if (
+                    save &&
+                    !confirm(
+                      "ตรวจสอบและบันทึกฐานข้อมูลนี้? ระบบจะปิดส่งอัตโนมัติและกลับสู่โหมดทดสอบ",
+                    )
+                  )
+                    return;
+                  run(async () => {
+                    M(await api("database?save=" + save, data));
+                    if (save) {
+                      f.querySelector<HTMLInputElement>(
+                        "input[type=password]",
+                      ).value = "";
+                      await load();
+                    }
+                  });
+                }}
+              >
+                <article>
+                  <h2>เชื่อมต่อ HOSxP XE4</h2>
+                  <p>
+                    ใช้บัญชีที่มีสิทธิ์ SELECT เท่านั้น ·
+                    ทดสอบด้วยการอ่านทะเบียนแผนกและตรวจแผนการรัน SQL
+                  </p>
+                  {d.demo && (
+                    <p className="notice">
+                      โหมดจำลอง • ต้องใช้ DATA_MODE=xe4 เพื่อบันทึกและดึงข้อมูลจริง
+                    </p>
+                  )}
+                  <div className="row">
+                    {Object.entries({
+                      host: "Host / IP",
+                      port: "Port",
+                      database: "Database",
+                      user: "Username",
+                      password: "Password",
+                    }).map(([k, v]) => (
+                      <label key={k}>
+                        {v}
+                        <input
+                          required
+                          type={
+                            k === "port"
+                              ? "number"
+                              : k === "password"
+                                ? "password"
+                                : "text"
+                          }
+                          name={k}
+                          defaultValue={d.connection[k] ?? ""}
+                          autoComplete="off"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="row">
+                    <button value="test">ทดสอบการเชื่อมต่อ</button>
+                    <button className="primary" value="save" disabled={d.demo}>
+                      ทดสอบและบันทึก
+                    </button>
+                  </div>
+                  <small>บันทึกแล้วตรวจรายการห้องที่ตั้งค่าระบบก่อนส่ง สสจ.</small>
+                </article>
+              </form>
+            ) : path.endsWith("settings") ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  run(async () => {
+                    M(await api("settings", cfg));
+                    await load();
+                  });
+                }}
+              >
+                <article>
+                  <h2>ข้อมูลโรงพยาบาล</h2>
+                  <div className="row">
+                    <label>
+                      ชื่อโรงพยาบาล
+                      <input
+                        required
+                        value={cfg.hospital}
+                        onChange={(e) => set({ hospital: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      รหัส 5 หลัก
+                      <input
+                        required
+                        pattern="[0-9]{5}"
+                        value={cfg.code}
+                        onChange={(e) => set({ code: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <h2>ทะเบียน KSK และ SPC</h2>
+                  {!cfg.departments.length && (
+                    <a href="/admin/database">
+                      ไปตั้งค่าฐานข้อมูลเพื่อโหลดทะเบียนห้องตรวจ →
+                    </a>
+                  )}
+                  <div className="scroll" style={{ maxHeight: 450 }}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>ห้องตรวจ KSK</th>
+                          <th>SPC</th>
+                          <th>Dashboard</th>
+                          <th>ส่ง สสจ.</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cfg.departments.map((dep, i) => (
+                          <tr key={dep.source}>
+                            <td>
+                              {dep.source} · {dep.room || dep.name}
+                            </td>
+                            <td>
+                              {dep.code} · {dep.name}
+                            </td>
+                            {["show", "submit"].map((k) => (
+                              <td key={k}>
+                                <input
+                                  type="checkbox"
+                                  aria-label={k + dep.source}
+                                  disabled={
+                                    k === "submit" &&
+                                    (dep.code === "12" ||
+                                      [
+                                        "051",
+                                        "073",
+                                        "011",
+                                        "047",
+                                        "024",
+                                        "046",
+                                        "029",
+                                        "076",
+                                        "006",
+                                        "027",
+                                        "031",
+                                        "044",
+                                      ].includes(dep.source) ||
+                                      (+dep.source >= 87 && +dep.source <= 113))
+                                  }
+                                  checked={dep[k]}
+                                  onChange={(e) =>
+                                    set({
+                                      departments: cfg.departments.map(
+                                        (r, j) =>
+                                          i === j
+                                            ? { ...r, [k]: e.target.checked }
+                                            : r,
+                                      ),
+                                    })
+                                  }
+                                />
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+                <article>
+                  <h2>เป้าหมาย (นาที)</h2>
+                  <div className="row">
+                    {cfg.goals.map((v, i) => (
+                      <label key={i}>
+                        {titles[i + 1]}
+                        <input
+                          required
+                          type="number"
+                          min="1"
+                          max="1440"
+                          value={v || ""}
+                          onChange={(e) =>
+                            set({
+                              goals: cfg.goals.map((x, j) =>
+                                j === i ? +e.target.value : x,
+                              ),
+                            })
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <small>สีเหลืองเมื่อเกินเป้าไม่เกิน 20% สีแดงเมื่อเกินกว่านั้น</small>
+                </article>
+                <article>
+                  <h2>ตารางทำงาน · เวลาไทย</h2>
+                  {["refresh", "send"].map((k, i) => (
+                    <div className="row" key={k}>
+                      <b>{i ? "ส่งข้อมูลเมื่อวาน" : "ดึงข้อมูลวันนี้"}</b>
+                      <select
+                        value={cfg[k].minutes ? "interval" : "time"}
+                        onChange={(e) =>
+                          set({
+                            [k]: {
+                              ...cfg[k],
+                              minutes: e.target.value === "time" ? 0 : 15,
+                            },
+                          })
+                        }
+                      >
+                        <option value="interval">ทุกระยะ (นาที)</option>
+                        <option value="time">ทุกวันเวลา</option>
+                      </select>
+                      {cfg[k].minutes !== 0 ? (
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          max={1440}
+                          value={cfg[k].minutes || ""}
+                          onChange={(e) =>
+                            set({
+                              [k]: {
+                                ...cfg[k],
+                                minutes: e.target.value
+                                  ? +e.target.value
+                                  : null,
+                              },
+                            })
+                          }
+                        />
+                      ) : (
+                        <input
+                          required
+                          type="time"
+                          value={cfg[k].at}
+                          onChange={(e) =>
+                            set({ [k]: { ...cfg[k], at: e.target.value } })
+                          }
+                        />
+                      )}
+                    </div>
+                  ))}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={cfg.auto}
+                      onChange={(e) => set({ auto: e.target.checked })}
+                    />{" "}
+                    ส่งอัตโนมัติ (ส่งยอดเมื่อวานตามเวลาที่ตั้งไว้โดยไม่ต้องกดอนุมัติรายวัน)
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={!d.live}
+                      checked={cfg.test}
+                      onChange={(e) => {
+                        if (
+                          e.target.checked ||
+                          confirm("เปิดการส่งข้อมูลจริงไปจังหวัด?")
+                        )
+                          set({ test: e.target.checked });
+                      }}
+                    />{" "}
+                    โหมดทดสอบ {d.live ? "" : "(ล็อกการส่งจริง)"}
+                  </label>
+                </article>
+                <button className="primary">บันทึกการตั้งค่า</button>
+              </form>
+            ) : (
+              <>
+                {path.endsWith("submissions") ? (
+                  <article>
+                    <h2>Digital Board สสจ.พิษณุโลก</h2>
+                    <p>
+                      {cfg.test ? "โหมดทดสอบ ไม่มีการส่งออก" : "โหมดส่งจริง"} ·
+                      อัตโนมัติ{" "}
+                      {cfg.auto
+                        ? cfg.send.minutes
+                          ? "ทุก " + cfg.send.minutes + " นาที"
+                          : cfg.send.at + " น."
+                        : "ปิด"}
+                    </p>
+                    <div className="row">
+                      <input
+                        type="date"
+                        value={day}
+                        max={iso()}
+                        onChange={(e) => {
+                          Y(e.target.value);
+                          P(null);
+                        }}
+                      />
+                      <button className="primary" onClick={() => run(preview)}>
+                        ดึงข้อมูลและตรวจสอบ
+                      </button>
+                    </div>
+                    {p && (
+                      <>
+                        <p>
+                          {p.rows.length} รายการ ·{" "}
+                          {p.previous.length
+                            ? "ระงับการส่งซ้ำ"
+                            : Object.keys(p.issues).length
+                              ? "ยังส่งไม่ได้"
+                              : "พร้อมส่ง"}
+                        </p>
+                        {Object.entries(p.issues).map(([k, v]) => (
+                          <div key={k}>
+                            {k} ({String(v)})
+                          </div>
+                        ))}
+                        <History items={p.previous} />
+                        {p.previous.length > 0 && (
+                          <p>
+                            {p.changed
+                              ? "ยอดปัจจุบันต่างจากชุดที่เคยส่ง"
+                              : "ยอดตรงกับชุดที่เคยส่ง"}
+                          </p>
+                        )}
+                        {["pending", "unknown"].includes(
+                          p.previous[0]?.status,
+                        ) && (
+                          <div className="row">
+                            ตรวจสอบกับจังหวัดแล้ว
+                            {[true, false].map((ok) => (
+                              <button
+                                key={String(ok)}
+                                onClick={() =>
+                                  run(async () => {
+                                    if (
+                                      !confirm(
+                                        ok
+                                          ? "จังหวัดยืนยันว่าได้รับครบทุกแถวแล้ว?"
+                                          : "จังหวัดยืนยันว่าไม่ได้รับแม้แต่แถวเดียว? ระบบจะปลดล็อกการส่งซ้ำ",
+                                      )
+                                    )
+                                      return;
+                                    M(
+                                      await api(
+                                        "reconcile?record=" +
+                                          p.previous[0].id +
+                                          "&accepted=" +
+                                          ok,
+                                        {},
+                                      ),
+                                    );
+                                    await preview();
+                                    await load();
+                                  })
+                                }
+                              >
+                                {ok ? "ได้รับครบ" : "ไม่ได้รับเลย"}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <h2>
+                          {day} ·{" "}
+                          {p.rows.reduce((n, r) => n + r.patient_count, 0)}{" "}
+                          Visit · {new Set(p.rows.map((r) => r.opd_code)).size}{" "}
+                          SPC
+                        </h2>
+                        <p>
+                          ดึงข้อมูลเมื่อ {when(p.updated)} · เวลาเฉลี่ยเป็นนาที (จำนวน
+                          Visit ที่ใช้คำนวณ) · ขีดหมายถึงไม่มีค่าที่ใช้ได้
+                        </p>
+                        <div className="scroll" style={{ maxHeight: 480 }}>
+                          <table>
+                            <thead>
+                              <tr>
+                                {[
+                                  "SPC",
+                                  "กลุ่ม",
+                                  "Visit",
+                                  "รอคัดกรอง",
+                                  "รอแพทย์",
+                                  "รอยา",
+                                ].map((h) => (
+                                  <th key={h}>{h}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {p.rows.map((r, i) => (
+                                <tr key={i}>
+                                  <td>
+                                    {r.opd_code} {r.opd_name}
+                                  </td>
+                                  <td>{r.patient_group}</td>
+                                  <td>{r.patient_count}</td>
+                                  {["screen", "doctor", "drug"].map((k, j) => (
+                                    <td key={k}>
+                                      {r["avg_wait_" + k] ?? "—"} (
+                                      {p.samples[i][j]})
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <details>
+                          <summary>
+                            ตรวจ JSON ก่อนส่ง · {p.rows[0]?.hospcode}
+                          </summary>
+                          <pre>{JSON.stringify(p.rows, null, 2)}</pre>
+                        </details>
+                        <p>ผลตรวจสอบมีอายุ 15 นาที</p>
+                        <button
+                          disabled={
+                            !!p.previous.length ||
+                            !!Object.keys(p.issues).length
+                          }
+                          className="primary"
+                          onClick={() =>
+                            run(async () => {
+                              if (
+                                !p.test &&
+                                !confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?")
+                              )
+                                return;
+                              const result = await api(
+                                "send?day=" + day + "&token=" + p.token,
+                                {},
+                              );
+                              M(status[result]);
+                              P(null);
+                              await load();
+                            })
+                          }
+                        >
+                          {p.test ? "จำลองการส่ง" : "ยืนยันส่งจริง"}
+                        </button>
+                      </>
+                    )}
+                  </article>
+                ) : (
+                  <article>
+                    <h2>สถานะการทำงาน</h2>
+                    <p>
+                      {d.busy ? "กำลังทำงาน" : "พร้อมทำงาน"} ·{" "}
+                      {cfg.test ? "ทดสอบ" : "ส่งจริง"} · ดึงข้อมูลล่าสุด{" "}
+                      {when(d.clock?.refresh)} · รอบส่งล่าสุด {when(d.clock?.send)}
+                    </p>
+                  </article>
+                )}
+                <article>
+                  <h2>
+                    {path.endsWith("submissions")
+                      ? "ประวัติการส่งจริง"
+                      : "ประมวลผลย้อนหลัง (สูงสุด 31 วัน)"}
+                  </h2>
+                  <Dates {...{ a, b, A, B }} />
+                  <div className="row">
+                    <button onClick={() => run(load)}>ค้นหา / รีเฟรช</button>
+                    {path === "/admin" && (
+                      <button
+                        className="primary"
+                        onClick={() =>
+                          run(async () => {
+                            M(
+                              await api("rebuild?start=" + a + "&end=" + b, {}),
+                            );
+                            await load();
+                          })
+                        }
+                      >
+                        คำนวณใหม่
+                      </button>
+                    )}
+                  </div>
+                  <p>วันที่ไม่พบผลส่งสำเร็จจากการค้นหาล่าสุด</p>
+                  <small>{d.missing.join(", ") || "ไม่มี"}</small>
+                  <History items={d.records} />
+                </article>
+                <article>
+                  <h2>ประวัติการทำงานและผลตรวจสอบล่าสุด</h2>
+                  <History items={d.logs} />
+                </article>
+              </>
+            )}
+          </fieldset>
+        )}
+      </main>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  path === "/" ? <Dashboard /> : path === "/login" ? <Login /> : <Admin />,
+);

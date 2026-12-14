@@ -1,0 +1,262 @@
+import os, tempfile
+from datetime import datetime, timedelta
+from unittest.mock import patch
+import pytest, httpx
+from fastapi.testclient import TestClient
+
+tmp = tempfile.TemporaryDirectory()
+os.environ.update(
+    DATA_MODE="demo",
+    DB_PASSWORD="",
+    LOCAL_DB=tmp.name + "/sample.db",
+    NO_TIMER="1",
+    ADMIN_PASSWORD="testing-only-long",
+)
+import main as m
+from engine import aggregate, payload, Settings, today, GROUPS
+
+day = today() - timedelta(days=1)
+
+
+def test_groups():
+    s = Settings()
+    rows = [
+        dict(
+            dept="01",
+            registered=datetime.combine(day, datetime.min.time()).replace(hour=h),
+            appointed=a,
+            investigated=i,
+            admitted=False,
+            delivery=False,
+            screen=10,
+            doctor=20,
+            drug=30,
+        )
+        for a in [1, 0]
+        for i in [0, 1]
+        for h in [11, 12]
+    ]
+    rows[0]["admitted"] = True
+    rows[1]["delivery"] = True
+    rows[2]["drug"] = None
+    rows[3]["screen"] = -1
+    data = aggregate(day, s, rows, {"01": 7})
+    p = payload(day, s, data)
+    assert len(p) == 32 and all(len(r) == 9 for r in p)
+    assert [r["patient_group"] for r in p[:8]] == GROUPS
+    assert p[0]["patient_count"] == 0 and all(r["patient_count"] == 1 for r in p[1:8])
+    assert p[0]["avg_wait_doctor"] is None and p[1]["avg_wait_drug"] == 0
+    assert p[2]["avg_wait_drug"] is None and p[3]["avg_wait_screen"] is None
+    assert p[8]["patient_count"] == 0 and p[8]["avg_wait_screen"] is None
+    assert not data["issues"] and len(data["warnings"]) == 2
+
+
+def test_timer():
+    t = m.now().replace(hour=2, minute=0)
+    assert m.due(Settings().send, None, t)
+    assert not m.due(Settings().refresh, (t - timedelta(minutes=14)).isoformat(), t)
+    assert m.due(Settings().refresh, (t - timedelta(minutes=15)).isoformat(), t)
+    assert not m.due(Settings().send, t.isoformat(), t)
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(m.app) as c:
+        yield c
+
+
+headers = {"X-WT": "1"}
+
+
+def test_auth(client):
+    assert client.get("/admin", follow_redirects=False).status_code == 307
+    for k in ["admin", "preview"]:
+        assert client.get("/api/" + k).status_code == 401
+    for k in ["settings", "send", "rebuild"]:
+        assert client.post("/api/" + k, headers=headers, json={}).status_code == 401
+    assert client.post("/api/login", json={}).status_code == 403
+    assert (
+        client.post("/api/login", headers=headers, json={"password": "bad"}).status_code
+        == 401
+    )
+
+
+def test_preview(client):
+    assert client.post(
+        "/api/login", headers=headers, json={"password": m.password}
+    ).is_success
+    assert client.get("/admin/settings").is_success
+    q = f"?start={day}&end={day}"
+    s = client.get("/api/admin" + q).json()["config"]
+    assert (
+        client.post(
+            "/api/settings", json={**s, "test": False}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert client.post("/api/settings", json=s, headers=headers).is_success
+    with patch.object(m, "source", side_effect=RuntimeError):
+        result = client.get("/api/dashboard" + q).json()
+    p = client.post("/api/prepare?day=" + str(day), headers=headers).json()
+    assert not p["issues"]
+    assert [r["count"] for r in result["days"][0]["stats"]] == [
+        r["patient_count"] for r in p["rows"]
+    ]
+    with patch.object(m.httpx, "post") as post:
+        assert (
+            client.post(
+                f"/api/send?day={day}&token={p['token']}", headers=headers
+            ).json()
+            == "simulated"
+        )
+        post.assert_not_called()
+    with m.exclusive():
+        assert client.post("/api/rebuild" + q, headers=headers).status_code == 409
+    with patch.object(m, "source", side_effect=TimeoutError):
+        assert not m.calculate(day, m.config())
+        assert m.get(m.daily, day)["stats"] == result["days"][0]["stats"]
+        assert m.preview(day, m.config())["issues"]
+    assert m.calculate(day, m.config())
+    client.post("/api/logout", headers=headers)
+    assert client.get("/api/admin" + q).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "offset,response,status",
+    [
+        (2, None, "unknown"),
+        (3, {"success": True}, "ok"),
+        (4, {"success": False}, "unknown"),
+    ],
+)
+def test_network(client, monkeypatch, offset, response, status):
+    s = m.config()
+    d = today() - timedelta(days=offset)
+    s.test = False
+    monkeypatch.setenv("ALLOW_LIVE", "yes")
+    monkeypatch.setattr(m, "DEMO", False)
+    with patch.object(
+        m.httpx,
+        "post",
+        side_effect=httpx.ReadTimeout("timeout") if response is None else None,
+        return_value=httpx.Response(200, json=response),
+    ) as post:
+        assert m.send(d, s) == status
+        with pytest.raises(m.HTTPException):
+            m.send(d, s)
+        assert post.call_count == 1
+
+
+def teardown_module():
+    m.db.dispose()
+    tmp.cleanup()
+
+
+def test_reconcile(client):
+    d = today() - timedelta(days=10)
+    ident = m.log("send", "unknown", d, rows=[])
+    assert m.preview(d, m.config())["changed"]
+    assert m.reconcile(ident, False)
+    assert not m.preview(d, m.config())["previous"]
+    with pytest.raises(m.HTTPException):
+        m.reconcile(ident, True)
+
+
+def test_catchup(client):
+    m.put(m.settings, "clock", {"review": str(today() - timedelta(days=5))})
+    with patch.object(m, "calculate", return_value=True) as calc:
+        m.tick()
+        assert calc.call_count == 6
+        m.tick()
+        assert calc.call_count == 6
+
+
+def test_reference_and_rounding():
+    s = Settings()
+    r = dict(
+        dept="01",
+        registered=datetime.combine(day, datetime.min.time()),
+        appointed=1,
+        investigated=0,
+        admitted=0,
+        delivery=0,
+        screen=1,
+        doctor=10,
+        drug=1,
+    )
+    data = aggregate(day, s, [r, {**r, "screen": 2, "drug": None}], {"01": 3})
+    assert data["issues"]["ยอดไม่ตรง 01"] == 1
+    assert data["stats"][0]["n"] == [2, 2, 1]
+    assert payload(day, s, data)[0]["avg_wait_screen"] == 2
+
+
+def test_db_and_manual_preview(client, monkeypatch):
+    body = dict(
+        host="localhost",
+        database="hos",
+        port=3306,
+        user="reader",
+        password="temporary-test-pw",
+    )
+    assert client.post("/api/database", headers=headers, json=body).status_code == 401
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    with patch.object(m, "registry", return_value=Settings().departments):
+        with monkeypatch.context() as ctx:
+            ctx.setattr(m, "DEMO", False)
+            assert client.post(
+                "/api/database?save=true", headers=headers, json=body
+            ).is_success
+            assert m.connection().password == body["password"]
+            assert body["password"] not in str(m.get(m.settings, "xe4"))
+    q = f"?day={day}"
+    assert (
+        client.post("/api/send" + q + "&token=no", headers=headers).status_code == 409
+    )
+    preview = client.post("/api/prepare" + q, headers=headers).json()
+    assert len(preview["samples"]) == len(preview["rows"]) == 32
+    assert (
+        client.post(
+            "/api/send" + q + "&token=" + preview["token"], headers=headers
+        ).json()
+        == "simulated"
+    )
+    assert (
+        client.post(
+            "/api/send" + q + "&token=" + preview["token"], headers=headers
+        ).status_code
+        == 409
+    )
+
+
+def test_weighted():
+    data = {
+        "stats": [
+            dict(
+                code="01",
+                name="test",
+                group="A1",
+                count=i,
+                n=[i, 0, 0],
+                total=[i * i, 0, 0],
+            )
+            for i in (1, 4)
+        ]
+    }
+    assert payload(day, Settings(), data)[0]["avg_wait_screen"] == 3
+    data["stats"][1]["submit"] = False
+    assert payload(day, Settings(), data)[0]["patient_count"] == 1
+
+
+def test_scheduled_yesterday_once(client):
+    t = m.now().replace(hour=3)
+    s = m.config()
+    s.auto = True
+    m.put(m.settings, "clock", {"refresh": t.isoformat(), "review": str(t.date())})
+    with (
+        patch.object(m, "now", return_value=t),
+        patch.object(m, "config", return_value=s),
+        patch.object(m, "send") as post,
+    ):
+        m.tick()
+        m.tick()
+        post.assert_called_once_with(t.date() - timedelta(days=1), s)

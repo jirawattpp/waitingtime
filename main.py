@@ -1,0 +1,632 @@
+import base64
+from cryptography.fernet import Fernet
+from pymysql import MySQLError
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+from contextlib import asynccontextmanager, contextmanager
+from datetime import date, datetime, timedelta
+
+import httpx
+from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import (
+    JSON,
+    URL,
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    select,
+)
+
+from engine import (
+    DEMO,
+    Connection,
+    registry,
+    TZ,
+    Settings,
+    aggregate,
+    days,
+    env,
+    mapping,
+    merged_stats,
+    now,
+    payload,
+    source,
+    stamp,
+    today,
+)
+
+password = os.environ["ADMIN_PASSWORD"]
+if len(password) < 12:
+    raise RuntimeError("ADMIN_PASSWORD minimum 12 chars")
+db = create_engine(
+    URL.create(
+        "mysql+pymysql",
+        username="waiting",
+        password=env("DB_PASSWORD"),
+        host="db",
+        database="waiting",
+        query={"charset": "utf8mb4"},
+    )
+    if env("DB_PASSWORD")
+    else "sqlite:///" + env("LOCAL_DB", "waiting.db"),
+    pool_pre_ping=True,
+)
+meta = MetaData()
+
+
+def table(name):
+    return Table(
+        name,
+        meta,
+        Column("key", String(40), primary_key=True),
+        Column("data", JSON, nullable=False),
+    )
+
+
+settings = table("system_settings")
+daily = table("daily_statistics")
+logs = Table(
+    "audit_logs",
+    meta,
+    Column("id", Integer, primary_key=True),
+    Column("at", String(32)),
+    Column("kind", String(30), index=True),
+    Column("day", String(10), index=True),
+    Column("status", String(30)),
+    Column("data", JSON),
+)
+lock = threading.Lock()
+sessions = {}
+
+
+def get(t, key, default=None):
+    with db.connect() as c:
+        x = c.scalar(select(t.c.data).where(t.c.key == str(key)))
+        return default if x is None else x
+
+
+def put(t, key, data):
+    with db.begin() as c:
+        c.execute(t.delete().where(t.c.key == str(key)))
+        c.execute(t.insert().values(key=str(key), data=data))
+
+
+def log(kind, status, day="", **data):
+    with db.begin() as c:
+        return c.execute(
+            logs.insert().values(
+                at=stamp(), day=str(day), kind=kind, status=status, data=data
+            )
+        ).inserted_primary_key[0]
+
+
+def history(*filters, limit=100):
+    with db.connect() as c:
+        return [
+            dict(r)
+            for r in c.execute(
+                select(logs).where(*filters).order_by(logs.c.id.desc()).limit(limit)
+            ).mappings()
+        ]
+
+
+def config():
+    saved = get(settings, "config", {})
+    if saved and env("ALLOW_LIVE") != "yes" and not saved.get("test"):
+        saved.update(test=True, auto=False)
+    return Settings(**saved)
+
+
+@contextmanager
+def exclusive():
+    if not lock.acquire(False):
+        raise HTTPException(409, "มีงานกำลังทำอยู่ โปรดลองใหม่")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def cipher():
+    key = env("CONFIG_KEY") or password
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
+
+
+def db_info():
+    entry = get(settings, "xe4")
+    if entry:
+        return {k: v for k, v in entry.items() if k != "secret"}
+    return dict(
+        host=env("HOSXP_DB_HOST", ""),
+        port=int(env("HOSXP_DB_PORT", "3306")),
+        database=env("HOSXP_DB_NAME", ""),
+        user=env("HOSXP_DB_USER", ""),
+    )
+
+
+def connection():
+    entry = get(settings, "xe4")
+    if entry:
+        return Connection(
+            **{k: v for k, v in entry.items() if k != "secret"},
+            password=cipher().decrypt(entry["secret"].encode()).decode(),
+        )
+    return Connection(**db_info(), password=env("HOSXP_DB_PASSWORD", ""))
+
+
+def calculate(day, s):
+    try:
+        data = aggregate(day, s, *source(day, s, None if DEMO else connection()))
+        put(daily, day, data)
+        log(
+            "sync",
+            "review" if data["issues"] else "ok",
+            day,
+            issues=data["issues"],
+            warnings=data.get("warnings", {}),
+            version=data["mapping"][2],
+        )
+        return True
+    except Exception as e:
+        log(
+            "sync",
+            "failed",
+            day,
+            error=type(e).__name__
+            + (
+                " " + str(e.args[0])
+                if isinstance(e, MySQLError) and e.args and isinstance(e.args[0], int)
+                else ""
+            ),
+        )
+        return False
+
+
+def preview(day, s):
+    d = get(daily, day)
+    prev = history(
+        logs.c.kind == "send",
+        logs.c.day == str(day),
+        logs.c.status.in_(["ok", "unknown", "pending"]),
+        limit=1,
+    )
+    issues = dict(d["issues"]) if d else {"ไม่มีข้อมูล": 1}
+    if d and d["mapping"] != mapping(s):
+        issues["ต้องคำนวณใหม่หลังปรับการตั้งค่าหรือ SQL"] = 1
+    if not s.code:
+        issues["ขาดรหัสโรงพยาบาล"] = 1
+    if day >= today():
+        issues["ยังไม่ปิดวัน"] = 1
+    last = history(logs.c.kind == "sync", logs.c.day == str(day), limit=1)
+    if last and last[0]["status"] == "failed":
+        issues["ดึงข้อมูลล่าสุดไม่สำเร็จ"] = 1
+    rows = payload(day, s, d) if d else []
+    if not sum(r["patient_count"] for r in rows):
+        issues["ไม่มีผู้รับบริการในกลุ่มส่งจังหวัด"] = 1
+    samples = [x["n"] for x in merged_stats(d)] if d else []
+    token = hashlib.sha256(
+        json.dumps([rows, samples, s.test, str(day)], sort_keys=True).encode()
+    ).hexdigest()
+    return dict(
+        rows=rows,
+        issues=issues,
+        previous=prev,
+        samples=samples,
+        updated=d.get("time") if d else None,
+        warnings=d.get("warnings", {}) if d else {},
+        token=token,
+        test=s.test,
+        changed=bool(prev and prev[0]["data"]["rows"] != rows),
+    )
+
+
+def send(day, s, token=None):
+    p = preview(day, s)
+    if token and token != p["token"]:
+        raise HTTPException(409, "ข้อมูลเปลี่ยน กรุณาตรวจใหม่")
+    if p["issues"] or p["previous"]:
+        raise HTTPException(409, "ข้อมูลไม่พร้อม หรือเคยส่งแล้ว")
+    if s.test:
+        log("test", "simulated", day, rows=p["rows"])
+        return "simulated"
+    url = env(
+        "PROVINCE_API_URL", "https://datacenter.plkhealth.go.th/opd-wait/api/data"
+    )
+    if (
+        url != "https://datacenter.plkhealth.go.th/opd-wait/api/data"
+        or DEMO
+        or env("ALLOW_LIVE") != "yes"
+    ):
+        raise HTTPException(403, "live locked")
+    idx = log("send", "pending", day, rows=p["rows"])
+    status = "unknown"
+    try:
+        res = httpx.post(url, json=p["rows"], timeout=20, follow_redirects=False)
+        response = str(res.status_code) + " " + res.text[:1500]
+        if 400 <= res.status_code < 500 and res.status_code not in (408, 409):
+            status = "failed"
+        if (
+            res.status_code in (200, 201)
+            and isinstance(res.json(), dict)
+            and set(res.json()) == {"success"}
+            and res.json()["success"] is True
+        ):
+            status = "ok"
+    except httpx.HTTPError as e:
+        response = type(e).__name__
+    except ValueError:
+        pass
+    with db.begin() as c:
+        c.execute(
+            logs.update()
+            .where(logs.c.id == idx)
+            .values(status=status, data=dict(rows=p["rows"], response=response))
+        )
+    return status
+
+
+def due(schedule, last, t):
+    if schedule.minutes:
+        return not last or t - datetime.fromisoformat(last) >= timedelta(
+            minutes=schedule.minutes
+        )
+    return t.strftime("%H:%M") >= schedule.at and (
+        not last or last[:10] != str(t.date())
+    )
+
+
+def tick():
+    if lock.locked():
+        return
+    with exclusive():
+        s = config()
+        if not DEMO and not s.departments:
+            return
+        t = now()
+        day = t.date()
+        clock = get(settings, "clock", {})
+        if due(s.refresh, clock.get("refresh"), t):
+            calculate(day, s)
+            clock["refresh"] = t.isoformat()
+        if clock.get("review") != str(day):
+            start = min(
+                day - timedelta(days=3),
+                date.fromisoformat(clock.get("review", str(day))),
+            )
+            for d in days(
+                max(start, day - timedelta(days=31)), day - timedelta(days=1)
+            ):
+                calculate(d, s)
+            clock["review"] = str(day)
+        if s.auto and due(s.send, clock.get("send"), t):
+            d = day - timedelta(days=1)
+            if not preview(d, s)["previous"] and calculate(d, s):
+                try:
+                    send(d, s)
+                except HTTPException:
+                    log("schedule", "blocked", d)
+            clock["send"] = t.isoformat()
+        put(settings, "clock", clock)
+
+
+scheduler = BackgroundScheduler(timezone=TZ)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    meta.create_all(db)
+    mode = "demo" if DEMO else "xe4"
+    if env("DATA_MODE", "demo") != mode or get(settings, "mode", mode) != mode:
+        raise RuntimeError("Use a separate volume per mode")
+    put(settings, "mode", mode)
+    if get(settings, "config") and env("ALLOW_LIVE") != "yes":
+        put(settings, "config", config().model_dump())
+    if DEMO and not get(daily, today()):
+        for d in days(today() - timedelta(days=29), today()):
+            calculate(d, config())
+    if env("NO_TIMER") != "1":
+        scheduler.add_job(
+            tick,
+            "interval",
+            seconds=30,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=now(),
+        )
+        scheduler.start()
+    yield
+    if scheduler.running:
+        scheduler.shutdown()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(req, exc):
+    return JSONResponse({"detail": "ตรวจสอบรูปแบบข้อมูล รหัสแผนก และสิทธิ์ส่งจริง"}, 422)
+
+
+@app.middleware("http")
+async def guard(req, call):
+    if req.method == "POST" and req.headers.get("x-wt") != "1":
+        return JSONResponse({}, 403)
+    r = await call(req)
+    r.headers["Cache-Control"] = "no-store"
+    r.headers["X-Frame-Options"] = "DENY"
+    return r
+
+
+def signed(req):
+    return sessions.get(req.cookies.get("wt"), 0) > time.time()
+
+
+def admin(request: Request):
+    if not signed(request):
+        raise HTTPException(401, "กรุณาเข้าสู่ระบบ")
+
+
+auth = [Depends(admin)]
+
+
+@app.post("/api/login")
+def login(body: dict):
+    if not hmac.compare_digest(
+        str(body.get("password", "")).encode(), password.encode()
+    ):
+        log("login", "failed")
+        raise HTTPException(401, "รหัสผ่านไม่ถูกต้อง")
+    token = secrets.token_urlsafe(32)
+    sessions[token] = time.time() + 28800
+    log("login", "ok")
+    r = JSONResponse({})
+    r.set_cookie(
+        "wt",
+        token,
+        httponly=True,
+        samesite="strict",
+        secure=env("SECURE_COOKIE") == "yes",
+        max_age=28800,
+    )
+    return r
+
+
+@app.post("/api/logout", dependencies=auth)
+def logout(request: Request):
+    sessions.pop(request.cookies.get("wt"), None)
+    log("logout", "ok")
+    r = JSONResponse({})
+    r.delete_cookie("wt")
+    return r
+
+
+def interval(a, b, maxdays=366):
+    if not 0 <= (b - a).days < maxdays or b > today():
+        raise HTTPException(400, "ช่วงวันที่ไม่ถูกต้อง")
+    return days(a, b)
+
+
+@app.get("/api/dashboard")
+def dashboard(start: date, end: date):
+    dates = list(interval(start, end))
+    s = config()
+    with db.connect() as c:
+        rows = dict(
+            c.execute(
+                select(daily).where(daily.c.key.between(str(start), str(end)))
+            ).all()
+        )
+    latest = history(logs.c.kind == "sync", logs.c.day == str(today()), limit=1)
+    current = mapping(s)
+    return dict(
+        hospital=s.hospital,
+        demo=DEMO,
+        goals=s.goals,
+        refresh=s.refresh.minutes,
+        failed=bool(latest and latest[0]["status"] == "failed"),
+        days=[
+            dict(
+                day=str(d),
+                time=r.get("time"),
+                warning=bool(r.get("issues") or r.get("mapping") != current),
+                stats=[a for a in r.get("stats", []) if a.get("show", True)],
+            )
+            for d in dates
+            for r in [rows.get(str(d), {})]
+        ],
+    )
+
+
+@app.get("/api/admin", dependencies=auth)
+def overview(start: date, end: date):
+    ds = list(interval(start, end))
+    records = history(
+        logs.c.day.between(str(start), str(end)), logs.c.kind == "send", limit=500
+    )
+    return dict(
+        config=config(),
+        demo=DEMO,
+        live=not DEMO and env("ALLOW_LIVE") == "yes",
+        logs=history(limit=60),
+        records=records,
+        missing=[
+            d
+            for d in ds
+            if d < today()
+            and not any(x["day"] == str(d) and x["status"] == "ok" for x in records)
+        ],
+        clock=get(settings, "clock"),
+        connection=db_info(),
+        busy=lock.locked(),
+    )
+
+
+@app.post("/api/database", dependencies=auth)
+def database(cfg: Connection, save: bool = False):
+    with exclusive():
+        if save and DEMO:
+            raise HTTPException(409, "โหมดจำลองทดสอบได้เท่านั้น เลือก DATA_MODE=xe4 เพื่อบันทึก")
+        try:
+            rooms = registry(cfg)
+        except (MySQLError, ValueError, OSError) as exc:
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else "-"
+            raise HTTPException(
+                400, f"ตรวจสอบการเชื่อมต่อ สิทธิ์ SELECT และโครงสร้าง XE4 (รหัส {code})"
+            ) from None
+        if save:
+            s = config()
+            old = {d.source: d for d in s.departments}
+            for r in rooms:
+                if r.source in old:
+                    prior = old[r.source]
+                    r.show = prior.show
+                    r.submit = prior.submit and r.code == prior.code
+                elif old:
+                    r.show = r.submit = False
+            s.departments = rooms
+            s.test = True
+            s.auto = False
+            entry = cfg.model_dump(exclude={"password"})
+            entry["secret"] = cipher().encrypt(cfg.password.encode()).decode()
+            with db.begin() as c:
+                for key, val in [
+                    ("xe4", entry),
+                    ("config", s.model_dump()),
+                    ("clock", {}),
+                ]:
+                    c.execute(settings.delete().where(settings.c.key == key))
+                    c.execute(settings.insert().values(key=key, data=val))
+            log("database", "updated")
+        return (
+            "บันทึกแล้ว • เปิดโหมดทดสอบและปิดส่งอัตโนมัติ" if save else "เชื่อมต่อและตรวจ SQL ผ่าน"
+        ) + f" • พบ {len(rooms)} ห้อง"
+
+
+@app.post("/api/settings", dependencies=auth)
+def save(s: Settings):
+    with exclusive():
+        if not DEMO:
+
+            def identity(items):
+                return [(r.source, r.code, r.name, r.room) for r in items]
+
+            if identity(s.departments) != identity(config().departments):
+                raise HTTPException(409, "ทะเบียนเปลี่ยน กรุณาโหลดใหม่")
+        log("settings", "updated", before=config().model_dump(), after=s.model_dump())
+        put(settings, "config", s.model_dump())
+    return "บันทึกแล้ว"
+
+
+@app.get("/api/preview", dependencies=auth)
+def inspect(day: date):
+    result = preview(day, config())
+    result.pop("token")
+    return result
+
+
+reviews = {}
+
+
+@app.post("/api/prepare", dependencies=auth)
+def prepare(day: date, request: Request):
+    with exclusive():
+        key = request.cookies["wt"]
+        reviews.pop(key, None)
+        s = config()
+        if day > today():
+            raise HTTPException(400, "เลือกวันที่ไม่เกินวันนี้")
+        if not s.departments:
+            raise HTTPException(409, "ตั้งค่าและบันทึกฐานข้อมูล XE4 ก่อน")
+        if not calculate(day, s):
+            raise HTTPException(502, "ดึงข้อมูลไม่สำเร็จ ตรวจการเชื่อมต่อและประวัติการทำงาน")
+        result = preview(day, s)
+        reviews[key] = (day, result["token"], time.time() + 900)
+        return result
+
+
+@app.post("/api/send", dependencies=auth)
+def submit(day: date, token: str, request: Request):
+    if not token:
+        raise HTTPException(400)
+    with exclusive():
+        checked = reviews.pop(request.cookies["wt"], None)
+        if not checked or checked[:2] != (day, token) or checked[2] < time.time():
+            raise HTTPException(409, "กรุณาดึงข้อมูลและตรวจสอบอีกครั้งก่อนส่ง")
+        return send(day, config(), token)
+
+
+@app.post("/api/reconcile", dependencies=auth)
+def reconcile(record: int, accepted: bool):
+    with exclusive():
+        entry = history(
+            logs.c.id == record,
+            logs.c.kind == "send",
+            logs.c.status.in_(["pending", "unknown"]),
+            limit=1,
+        )
+        if not entry:
+            raise HTTPException(409, "สถานะเปลี่ยนแล้ว")
+        old = entry[0]
+        state = "ok" if accepted else "failed"
+        with db.begin() as c:
+            c.execute(
+                logs.update()
+                .where(logs.c.id == record)
+                .values(
+                    status=state,
+                    data={
+                        **old["data"],
+                        "confirmed_by_admin": stamp(),
+                        "original": old["status"],
+                    },
+                )
+            )
+            c.execute(
+                logs.insert().values(
+                    at=stamp(),
+                    day=old["day"],
+                    kind="reconcile",
+                    status=state,
+                    data={"record": record},
+                )
+            )
+        return "บันทึกผลตรวจสอบแล้ว"
+
+
+@app.post("/api/rebuild", dependencies=auth)
+def rebuild(start: date, end: date):
+    with exclusive():
+        s = config()
+        result = [calculate(d, s) for d in interval(start, end, 31)]
+        return f"ประมวลผล {sum(result)}/{len(result)} วัน ดูผลตรวจสอบในประวัติ"
+
+
+@app.get("/health")
+def health():
+    get(settings, "mode")
+    return {"ok": True}
+
+
+@app.get("/")
+@app.get("/login")
+@app.get("/admin")
+@app.get("/admin/{page:path}")
+def page(request: Request):
+    if request.url.path.startswith("/admin") and not signed(request):
+        return RedirectResponse("/login")
+    return FileResponse(env("WEB_DIR","dist")+"/index.html")
+
+
+app.mount("/assets", StaticFiles(directory=env("WEB_DIR","dist")+"/assets", check_dir=False))

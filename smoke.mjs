@@ -1,0 +1,89 @@
+import { chromium } from "playwright-core";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+const pwd = randomBytes(20).toString("hex");
+const addr = "http://127.0.0.1:18765";
+const server = spawn(
+  process.platform === "win32" ? ".venv/Scripts/python.exe" : "python",
+  ["-m", "uvicorn", "main:app", "--port", "18765"],
+  {
+    windowsHide: true,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      ADMIN_PASSWORD: pwd,
+      DATA_MODE: "demo",
+      DB_PASSWORD: "",
+      ALLOW_LIVE: "no",
+      LOCAL_DB: "smoke.db",
+      SECURE_COOKIE: "no",
+    },
+  },
+);
+let browser;
+try {
+  for (let i = 0; i < 60; i++) {
+    if (server.exitCode != null) throw Error("test service failed");
+    if (
+      await fetch(addr + "/health")
+        .then((r) => r.ok)
+        .catch(() => false)
+    )
+      break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  browser = await chromium.launch({ channel: "msedge", headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 960 },
+  });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(addr);
+  await page.getByText("ข้อมูลจำลอง").waitFor();
+  const targets = await page
+    .locator(".metrics small:last-child")
+    .allTextContents();
+  assert.deepEqual(
+    targets.slice(1).map((x) => x.split("≤ ").pop()),
+    ["15", "45", "20"],
+  );
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: "preview.png" });
+  await page.getByText("7 วัน", { exact: true }).click();
+  await page.locator("canvas").first().waitFor();
+  await page.getByLabel("กลุ่ม", { exact: true }).selectOption("A1");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(
+    () => document.querySelector("canvas").getBoundingClientRect().width < 390,
+  );
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.getByText("ผู้ดูแลระบบ", { exact: true }).click();
+  await page.locator("[type=password]").fill(pwd);
+  await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
+  await page.getByText("สถานะการทำงาน").waitFor();
+  await page.getByText("ส่งข้อมูล สสจ.", { exact: true }).click();
+  await page.getByText("ดึงข้อมูลและตรวจสอบ").click();
+  await page.getByText("จำลองการส่ง").click();
+  await page
+    .getByRole("status")
+    .getByText("จำลองสำเร็จ")
+    .or(page.getByText("จำลองสำเร็จ", { exact: true }))
+    .first()
+    .waitFor();
+  await page.getByText("ฐานข้อมูล HOSxP",{exact:true}).click();
+  await page.getByText("ทดสอบการเชื่อมต่อ",{exact:true}).waitFor();
+  await page.getByText("ตั้งค่าระบบ", { exact: true }).click();
+  await page.getByText("บันทึกการตั้งค่า").click();
+  await page.getByText("บันทึกแล้ว").waitFor();
+  assert.deepEqual(errors, []);
+  console.log("Browser checks passed");
+} finally {
+  await browser?.close();
+  server.kill();
+}

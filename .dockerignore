@@ -1,0 +1,11 @@
+*
+!main.py
+!engine.py
+!sql/
+!sql/xe4.sql
+!requirements.txt
+!package*.json
+!index.html
+!tsconfig.json
+!web.tsx
+!style.css

@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.db*
+node_modules/
+dist/
+*.bak
+.pytest_cache/
+*.zip
+ME/
+.ruff_cache/
+.env.*
+!.env.example
+.local-web/
