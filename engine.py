@@ -83,7 +83,7 @@ class Settings(BaseModel):
     refresh: Schedule = Schedule(minutes=15, at="00:30")
     send: Schedule = Schedule(minutes=0, at="02:00")
     auto: bool = False
-    test: bool = True
+    model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
     def check(self):
@@ -116,14 +116,6 @@ class Settings(BaseModel):
             raise ValueError("excluded")
         if not all(0 < x <= 1440 for x in self.goals):
             raise ValueError("goals")
-        if not self.test and (
-            DEMO
-            or env("ALLOW_LIVE") != "yes"
-            or not self.code
-            or self.code == "00000"
-            or not self.departments
-        ):
-            raise ValueError("live locked")
         return self
 
 

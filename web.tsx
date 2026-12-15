@@ -257,7 +257,11 @@ function Dashboard() {
       } finally {
         if (active)
           t = setTimeout(() => {
-            if (preset !== "กำหนดเอง" && b !== iso()) choose(preset);
+            if (
+              preset !== "กำหนดเอง" &&
+              b !== iso(preset === "เมื่อวาน" ? -1 : 0)
+            )
+              choose(preset);
             else load();
           }, 60000);
       }
@@ -271,6 +275,12 @@ function Dashboard() {
   function choose(v) {
     P(v);
     if (v === "กำหนดเอง") return;
+    if (v === "เมื่อวาน") {
+      const yesterday = iso(-1);
+      A(yesterday);
+      B(yesterday);
+      return;
+    }
     B(iso());
     A(
       v === "เดือนนี้"
@@ -373,7 +383,7 @@ function Dashboard() {
           </button>
         </div>
         <div className="row filters">
-          {["วันนี้", "7 วัน", "เดือนนี้", "ปีนี้", "กำหนดเอง"].map((v) => (
+          {["วันนี้", "เมื่อวาน", "7 วัน", "เดือนนี้", "ปีนี้", "กำหนดเอง"].map((v) => (
             <button
               key={v}
               className={preset === v ? "primary" : ""}
@@ -465,7 +475,7 @@ function Dashboard() {
                   {avg == null ? "—" : avg.toFixed(1)}
                 </b>{" "}
                 นาที
-                <small>เป้า ≤ {data.total_goal} นาที</small>
+                <small>เป้าหมายรวม ≤ {data.total_goal} นาที</small>
               </div>
               <div>
                 <b>{timed ? ((100 * passed) / timed).toFixed(1) + "%" : "—"}</b>{" "}
@@ -610,7 +620,7 @@ function Dashboard() {
 }
 
 const status = {
-  simulated: "จำลองสำเร็จ",
+  skipped: "ข้ามรอบ",
   unknown: "ยังยืนยันไม่ได้",
   pending: "รอตรวจสอบ",
   ok: "สำเร็จ",
@@ -619,11 +629,51 @@ const status = {
   blocked: "ระงับ",
   updated: "แก้ไขแล้ว",
 };
+function SendHistory({ records }) {
+  const [tab, setTab] = useState("auto");
+  const tabs = { auto: "ส่งอัตโนมัติ", manual: "ส่งด้วยมือ", legacy: "ไม่ทราบวิธีส่ง" };
+  const grouped = Object.entries(tabs).map(([k, label]) => ({
+    k,
+    label,
+    items: records.filter(
+      (r) =>
+        (r.data.method ?? (r.kind === "schedule" ? "auto" : "legacy")) === k,
+    ),
+  }));
+  const items = grouped.find((t) => t.k === tab).items;
+  return (
+    <>
+      <div className="row">
+        {grouped.map(({ k, label, items }) => (
+          <button
+            key={k}
+            aria-pressed={tab === k}
+            className={tab === k ? "primary" : ""}
+            onClick={() => setTab(k)}
+          >
+            {label} ({items.length})
+          </button>
+        ))}
+      </div>
+      {items.length ? (
+        <History items={items} />
+      ) : (
+        <small>ไม่มีรายการในช่วงวันที่เลือก</small>
+      )}
+    </>
+  );
+}
 function History({ items }) {
   return items.map((x) => (
     <details key={x.id}>
       <summary>
-        {when(x.at)} · {x.kind} · {x.day} · {status[x.status] || x.status}
+        {when(x.at)} ·{" "}
+        {x.data.method === "auto"
+          ? "อัตโนมัติ"
+          : x.data.method === "manual"
+            ? "ด้วยมือ"
+            : x.kind}{" "}
+        · {x.day} · {status[x.status] || x.status}
         {x.kind === "send" &&
           /^\d{3} /.test(x.data.response || "") &&
           " · HTTP " + x.data.response.slice(0, 3)}
@@ -710,17 +760,15 @@ function Admin() {
                     ) === "save";
                   if (
                     save &&
-                    !confirm(
-                      "ตรวจสอบและบันทึกฐานข้อมูลนี้? ระบบจะปิดส่งอัตโนมัติและกลับสู่โหมดทดสอบ",
-                    )
+                    !confirm("ตรวจสอบและบันทึกฐานข้อมูลนี้? ระบบจะปิดส่งอัตโนมัติ")
                   )
                     return;
                   run(async () => {
                     M(await api("database?save=" + save, data));
                     if (save) {
-                      f.querySelector<HTMLInputElement>(
+                      f.querySelectorAll<HTMLInputElement>(
                         "input[type=password]",
-                      ).value = "";
+                      ).forEach((el) => (el.value = ""));
                       await load();
                     }
                   });
@@ -732,6 +780,12 @@ function Admin() {
                     ใช้บัญชีที่มีสิทธิ์ SELECT เท่านั้น ·
                     ทดสอบด้วยการอ่านทะเบียนแผนกและตรวจแผนการรัน SQL
                   </p>
+                  {d.connection.has_host && (
+                    <small>
+                      **** หมายถึงบันทึกแล้ว เว้นช่อง Host และ Password ว่างเพื่อใช้ค่าเดิม
+                      หากเปลี่ยนการเชื่อมต่อ ให้กรอกรหัสผ่านอีกครั้ง
+                    </small>
+                  )}
                   {d.demo && (
                     <p className="notice">
                       โหมดจำลอง • ต้องใช้ DATA_MODE=xe4 เพื่อบันทึกและดึงข้อมูลจริง
@@ -748,17 +802,24 @@ function Admin() {
                       <label key={k}>
                         {v}
                         <input
-                          required
+                          required={!d.connection["has_" + k]}
+                          placeholder={
+                            d.connection["has_" + k] ? "****" : undefined
+                          }
                           type={
                             k === "port"
                               ? "number"
-                              : k === "password"
+                              : k === "password" || k === "host"
                                 ? "password"
                                 : "text"
                           }
                           name={k}
                           defaultValue={d.connection[k] ?? ""}
-                          autoComplete="off"
+                          autoComplete={
+                            k === "host" || k === "password"
+                              ? "new-password"
+                              : "off"
+                          }
                         />
                       </label>
                     ))}
@@ -878,7 +939,7 @@ function Admin() {
                     <h2>เป้าหมาย (นาที)</h2>
                     <div className="row">
                       <label>
-                        เวลารวมตั้งแต่ลงทะเบียน
+                        เป้าหมายรวม · เวลารวมตั้งแต่ลงทะเบียน
                         <input
                           required
                           type="number"
@@ -962,25 +1023,11 @@ function Admin() {
                     <label>
                       <input
                         type="checkbox"
+                        disabled={!d.live}
                         checked={cfg.auto}
                         onChange={(e) => set({ auto: e.target.checked })}
                       />{" "}
                       ส่งอัตโนมัติ (ส่งยอดเมื่อวานตามเวลาที่ตั้งไว้โดยไม่ต้องกดอนุมัติรายวัน)
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        disabled={!d.live}
-                        checked={cfg.test}
-                        onChange={(e) => {
-                          if (
-                            e.target.checked ||
-                            confirm("เปิดการส่งข้อมูลจริงไปจังหวัด?")
-                          )
-                            set({ test: e.target.checked });
-                        }}
-                      />{" "}
-                      โหมดทดสอบ {d.live ? "" : "(ล็อกการส่งจริง)"}
                     </label>
                   </article>
                   <button className="primary">บันทึกการตั้งค่า</button>
@@ -1045,7 +1092,7 @@ function Admin() {
                   <article>
                     <h2>Digital Board สสจ.พิษณุโลก</h2>
                     <p>
-                      {cfg.test ? "โหมดทดสอบ ไม่มีการส่งออก" : "โหมดส่งจริง"} ·
+                      {!d.live && "เซิร์ฟเวอร์ปิดการส่ง • "}
                       อัตโนมัติ{" "}
                       {cfg.auto
                         ? cfg.send.minutes
@@ -1068,6 +1115,7 @@ function Admin() {
                       </button>
                       <button
                         disabled={
+                          !d.live ||
                           !p ||
                           !!p.previous.length ||
                           !!Object.keys(p.issues).length
@@ -1075,10 +1123,7 @@ function Admin() {
                         className="primary"
                         onClick={() =>
                           run(async () => {
-                            if (
-                              !p.test &&
-                              !confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?")
-                            )
+                            if (!confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?"))
                               return;
                             const result = await api(
                               "send?day=" + day + "&token=" + p.token,
@@ -1090,7 +1135,7 @@ function Admin() {
                           })
                         }
                       >
-                        {(p?.test ?? cfg.test) ? "จำลองการส่ง" : "ยืนยันส่งจริง"}
+                        ยืนยันส่ง สสจ.
                       </button>
                     </div>
                     {p && (
@@ -1099,7 +1144,7 @@ function Admin() {
                           {p.rows.length} รายการ ·{" "}
                           {p.previous.length
                             ? "ระงับการส่งซ้ำ"
-                            : Object.keys(p.issues).length
+                            : !d.live || Object.keys(p.issues).length
                               ? "ยังส่งไม่ได้"
                               : "พร้อมส่ง"}
                         </p>
@@ -1212,8 +1257,7 @@ function Admin() {
                   <article>
                     <h2>สถานะการทำงาน</h2>
                     <p>
-                      {d.busy ? "กำลังทำงาน" : "พร้อมทำงาน"} ·{" "}
-                      {cfg.test ? "ทดสอบ" : "ส่งจริง"} · ดึงข้อมูลล่าสุด{" "}
+                      {d.busy ? "กำลังทำงาน" : "พร้อมทำงาน"} · ดึงข้อมูลล่าสุด{" "}
                       {when(d.clock?.refresh)} · รอบส่งล่าสุด {when(d.clock?.send)}
                     </p>
                   </article>
@@ -1221,7 +1265,7 @@ function Admin() {
                 <article>
                   <h2>
                     {path.endsWith("submissions")
-                      ? "ประวัติการส่งจริง"
+                      ? "ประวัติการส่ง สสจ."
                       : "ประมวลผลย้อนหลัง (สูงสุด 31 วัน)"}
                   </h2>
                   <Dates {...{ a, b, A, B }} />
@@ -1245,7 +1289,12 @@ function Admin() {
                   </div>
                   <p>วันที่ไม่พบผลส่งสำเร็จจากการค้นหาล่าสุด</p>
                   <small>{d.missing.join(", ") || "ไม่มี"}</small>
-                  <History items={d.records} />
+                  {d.records.length === 500 && (
+                    <small>
+                      แสดง 500 รายการล่าสุด กรุณาเลือกช่วงวันที่สั้นลงเพื่อดูรายการเก่า
+                    </small>
+                  )}
+                  <SendHistory records={d.records} />
                 </article>
                 <article>
                   <h2>ประวัติการทำงานและผลตรวจสอบล่าสุด</h2>

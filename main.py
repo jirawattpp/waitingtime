@@ -123,10 +123,14 @@ def history(*filters, limit=100):
         ]
 
 
+def sending_enabled():
+    return not DEMO and env("ALLOW_LIVE") == "yes"
+
+
 def config():
     saved = get(settings, "config", {})
-    if saved and env("ALLOW_LIVE") != "yes" and not saved.get("test"):
-        saved.update(test=True, auto=False)
+    if saved.pop("test", False) or not sending_enabled():
+        saved["auto"] = False
     return Settings(**saved)
 
 
@@ -165,6 +169,17 @@ def connection():
             password=cipher().decrypt(entry["secret"].encode()).decode(),
         )
     return Connection(**db_info(), password=env("HOSXP_DB_PASSWORD", ""))
+
+
+def connection_form():
+    info = db_info()
+    return dict(
+        port=info["port"],
+        database=info["database"],
+        user=info["user"],
+        has_host=bool(info["host"]),
+        has_password=bool(get(settings, "xe4") or env("HOSXP_DB_PASSWORD")),
+    )
 
 
 def calculate(day, s):
@@ -218,7 +233,7 @@ def preview(day, s):
         issues["ไม่มีผู้รับบริการในกลุ่มส่งจังหวัด"] = 1
     samples = [x["n"] for x in merged_stats(d)] if d else []
     token = hashlib.sha256(
-        json.dumps([rows, samples, s.test, str(day)], sort_keys=True).encode()
+        json.dumps([rows, samples, str(day)], sort_keys=True).encode()
     ).hexdigest()
     return dict(
         rows=rows,
@@ -228,7 +243,6 @@ def preview(day, s):
         updated=d.get("time") if d else None,
         warnings=d.get("warnings", {}) if d else {},
         token=token,
-        test=s.test,
         changed=bool(prev and prev[0]["data"]["rows"] != rows),
     )
 
@@ -277,25 +291,22 @@ def repair_receipts():
                 )
 
 
-def send(day, s, token=None):
+def send(day, s, token=None, *, method="manual"):
     p = preview(day, s)
     if token and token != p["token"]:
         raise HTTPException(409, "ข้อมูลเปลี่ยน กรุณาตรวจใหม่")
     if p["issues"] or p["previous"]:
         raise HTTPException(409, "ข้อมูลไม่พร้อม หรือเคยส่งแล้ว")
-    if s.test:
-        log("test", "simulated", day, rows=p["rows"])
-        return "simulated"
     url = env(
         "PROVINCE_API_URL", "https://datacenter.plkhealth.go.th/opd-wait/api/data"
     )
     if (
         url != "https://datacenter.plkhealth.go.th/opd-wait/api/data"
-        or DEMO
-        or env("ALLOW_LIVE") != "yes"
+        or not sending_enabled()
+        or s.code == "00000"
     ):
         raise HTTPException(403, "live locked")
-    idx = log("send", "pending", day, rows=p["rows"])
+    idx = log("send", "pending", day, method=method, rows=p["rows"])
     status = "unknown"
     try:
         res = httpx.post(url, json=p["rows"], timeout=20, follow_redirects=False)
@@ -310,7 +321,10 @@ def send(day, s, token=None):
         c.execute(
             logs.update()
             .where(logs.c.id == idx)
-            .values(status=status, data=dict(rows=p["rows"], response=response))
+            .values(
+                status=status,
+                data=dict(method=method, rows=p["rows"], response=response),
+            )
         )
     return status
 
@@ -350,11 +364,15 @@ def tick():
             clock["review"] = str(day)
         if s.auto and due(s.send, clock.get("send"), t):
             d = day - timedelta(days=1)
-            if not preview(d, s)["previous"] and calculate(d, s):
+            if preview(d, s)["previous"]:
+                log("schedule", "skipped", d, method="auto", reason="เคยส่งแล้วหรือรอยืนยัน")
+            elif not calculate(d, s):
+                log("schedule", "blocked", d, method="auto", reason="ดึงข้อมูลไม่สำเร็จ")
+            else:
                 try:
-                    send(d, s)
-                except HTTPException:
-                    log("schedule", "blocked", d)
+                    send(d, s, method="auto")
+                except HTTPException as exc:
+                    log("schedule", "blocked", d, method="auto", reason=exc.detail)
             clock["send"] = t.isoformat()
         put(settings, "clock", clock)
 
@@ -370,7 +388,8 @@ async def lifespan(app):
         raise RuntimeError("Use a separate volume per mode")
     put(settings, "mode", mode)
     repair_receipts()
-    if get(settings, "config") and env("ALLOW_LIVE") != "yes":
+    saved = get(settings, "config", {})
+    if "test" in saved or (saved.get("auto") and not sending_enabled()):
         put(settings, "config", config().model_dump())
     if DEMO and not get(daily, today()):
         for d in days(today() - timedelta(days=29), today()):
@@ -548,32 +567,57 @@ def dashboard(start: date, end: date):
 @app.get("/api/admin", dependencies=auth)
 def overview(start: date, end: date):
     ds = list(interval(start, end))
+    with db.connect() as c:
+        sent = set(
+            c.scalars(
+                select(logs.c.day).where(
+                    logs.c.day.between(str(start), str(end)),
+                    logs.c.kind == "send",
+                    logs.c.status == "ok",
+                )
+            )
+        )
     records = history(
-        logs.c.day.between(str(start), str(end)), logs.c.kind == "send", limit=500
+        logs.c.day.between(str(start), str(end)),
+        logs.c.kind.in_(["send", "schedule"]),
+        limit=500,
     )
     return dict(
         config=config(),
         demo=DEMO,
-        live=not DEMO and env("ALLOW_LIVE") == "yes",
-        logs=history(limit=60),
+        live=sending_enabled(),
+        logs=history(logs.c.kind.notin_(["send", "schedule", "test"]), limit=60),
         records=records,
-        missing=[
-            d
-            for d in ds
-            if d < today()
-            and not any(x["day"] == str(d) and x["status"] == "ok" for x in records)
-        ],
+        missing=[d for d in ds if d < today() and str(d) not in sent],
         clock=get(settings, "clock"),
-        connection=db_info(),
+        connection=connection_form(),
         busy=lock.locked(),
     )
 
 
 @app.post("/api/database", dependencies=auth)
-def database(cfg: Connection, save: bool = False):
+def database(body: dict, save: bool = False):
     with exclusive():
         if save and DEMO:
             raise HTTPException(409, "โหมดจำลองทดสอบได้เท่านั้น เลือก DATA_MODE=xe4 เพื่อบันทึก")
+        if not body.get("host"):
+            body["host"] = db_info()["host"]
+        if not body.get("password"):
+            previous = db_info()
+            if any(
+                str(body.get(k)) != str(previous[k])
+                for k in ("host", "port", "database", "user")
+            ):
+                raise HTTPException(422, "กรุณากรอกรหัสผ่านใหม่เมื่อเปลี่ยนการเชื่อมต่อ")
+            if not connection_form()["has_password"]:
+                raise HTTPException(422, "กรุณากรอกรหัสผ่านฐานข้อมูล")
+            body["password"] = connection().password
+        try:
+            cfg = Connection.model_validate(body)
+        except ValueError:
+            raise HTTPException(
+                422, "ตรวจสอบ Host พอร์ต ชื่อฐานข้อมูล ผู้ใช้ และรหัสผ่าน"
+            ) from None
         try:
             rooms = registry(cfg)
         except (MySQLError, ValueError, OSError) as exc:
@@ -592,7 +636,6 @@ def database(cfg: Connection, save: bool = False):
                 elif old:
                     r.show = r.submit = False
             s.departments = rooms
-            s.test = True
             s.auto = False
             entry = cfg.model_dump(exclude={"password"})
             entry["secret"] = cipher().encrypt(cfg.password.encode()).decode()
@@ -606,12 +649,19 @@ def database(cfg: Connection, save: bool = False):
                     c.execute(settings.insert().values(key=key, data=val))
             log("database", "updated")
         return (
-            "บันทึกแล้ว • เปิดโหมดทดสอบและปิดส่งอัตโนมัติ" if save else "เชื่อมต่อและตรวจ SQL ผ่าน"
+            "บันทึกแล้ว • ปิดส่งอัตโนมัติแล้ว" if save else "เชื่อมต่อและตรวจ SQL ผ่าน"
         ) + f" • พบ {len(rooms)} ห้อง"
 
 
 @app.post("/api/settings", dependencies=auth)
 def save(s: Settings):
+    if s.auto and (
+        not sending_enabled()
+        or not s.code
+        or s.code == "00000"
+        or not any(d.submit for d in s.departments)
+    ):
+        raise HTTPException(409, "ตรวจรหัสโรงพยาบาล แผนก และสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
     with exclusive():
         if not DEMO:
 

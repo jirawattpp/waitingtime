@@ -14,6 +14,8 @@ const server = spawn(
       ...process.env,
       ADMIN_PASSWORD: pwd,
       DATA_MODE: "demo",
+      HOSXP_DB_HOST: "example.invalid",
+      HOSXP_DB_PASSWORD: randomBytes(20).toString("hex"),
       DB_PASSWORD: "",
       ALLOW_LIVE: "no",
       LOCAL_DB: "smoke-" + randomBytes(6).toString("hex") + ".db",
@@ -43,6 +45,17 @@ try {
   await page.goto(addr);
   await page.getByText("ข้อมูลจำลอง").waitFor();
   await page.getByText("เวลารวมเฉลี่ยตั้งแต่ลงทะเบียน").waitFor();
+  const yesterday = new Date(Date.now() - 17 * 3600000)
+    .toISOString()
+    .slice(0, 10);
+  const loaded = page.waitForResponse(
+    (r) =>
+      r.url().includes("dashboard?start=" + yesterday + "&end=" + yesterday) &&
+      r.ok(),
+  );
+  await page.getByRole("button", { name: "เมื่อวาน", exact: true }).click();
+  await loaded;
+  await page.getByRole("button", { name: "วันนี้", exact: true }).click();
   const targets = await page
     .locator(".metrics small:last-child")
     .allTextContents();
@@ -70,15 +83,17 @@ try {
   await page.getByText("สถานะการทำงาน").waitFor();
   await page.getByText("ส่งข้อมูล สสจ.", { exact: true }).click();
   await page.getByText("ดึงข้อมูลและตรวจสอบ").click();
-  await page.getByText("จำลองการส่ง").click();
-  await page
-    .getByRole("status")
-    .getByText("จำลองสำเร็จ")
-    .or(page.getByText("จำลองสำเร็จ", { exact: true }))
-    .first()
-    .waitFor();
+  await page.getByText(/ผลตรวจสอบมีอายุ/).waitFor();
+  assert(await page.getByRole("button", { name: "ยืนยันส่ง สสจ." }).isDisabled());
+  await page.getByRole("button", { name: /ส่งด้วยมือ/ }).click();
+  await page.getByRole("button", { name: /ส่งอัตโนมัติ/ }).click();
   await page.getByText("ฐานข้อมูล HOSxP", { exact: true }).click();
   await page.getByText("ทดสอบการเชื่อมต่อ", { exact: true }).waitFor();
+  for (const k of ["host", "password"]) {
+    const input = page.locator('input[name="' + k + '"]');
+    assert.equal(await input.getAttribute("placeholder"), "****");
+    assert.equal(await input.inputValue(), "");
+  }
   await page.getByText("ตั้งค่าระบบ", { exact: true }).click();
   await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").fill("150");
   await page.getByText("บันทึกการตั้งค่า").click();
@@ -96,7 +111,7 @@ try {
   await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
   await page.getByText("สถานะการทำงาน").waitFor();
   await page.goto(addr);
-  await page.getByText("เป้า ≤ 150 นาที").waitFor();
+  await page.getByText("เป้าหมายรวม ≤ 150 นาที").waitFor();
   assert.deepEqual(errors, []);
   console.log("Browser checks passed");
 } finally {

@@ -106,8 +106,8 @@ def test_preview(client):
         assert (
             client.post(
                 f"/api/send?day={day}&token={p['token']}", headers=headers
-            ).json()
-            == "simulated"
+            ).status_code
+            == 403
         )
         post.assert_not_called()
     with m.exclusive():
@@ -134,8 +134,9 @@ def test_preview(client):
 )
 def test_network(client, monkeypatch, offset, response, status):
     s = m.config()
+    s.code = "11256"
     d = today() - timedelta(days=offset)
-    s.test = False
+    assert m.calculate(d, s)
     monkeypatch.setenv("ALLOW_LIVE", "yes")
     monkeypatch.setattr(m, "DEMO", False)
     with patch.object(
@@ -211,6 +212,29 @@ def test_db_and_manual_preview(client, monkeypatch):
             ).is_success
             assert m.connection().password == body["password"]
             assert body["password"] not in str(m.get(m.settings, "xe4"))
+            form = client.get(f"/api/admin?start={day}&end={day}").json()["connection"]
+            assert "host" not in form and form["has_host"]
+            with patch.object(
+                m, "registry", return_value=Settings().departments
+            ) as lookup:
+                assert client.post(
+                    "/api/database", headers=headers, json={**body, "host": ""}
+                ).is_success
+                assert lookup.call_args.args[0].host == body["host"]
+                assert form["has_password"] and "password" not in form
+                reuse = {**body, "host": "", "password": ""}
+                assert client.post(
+                    "/api/database", headers=headers, json=reuse
+                ).is_success
+                assert lookup.call_args.args[0].password == body["password"]
+                assert (
+                    client.post(
+                        "/api/database",
+                        headers=headers,
+                        json={**reuse, "host": "another-host"},
+                    ).status_code
+                    == 422
+                )
     q = f"?day={day}"
     assert (
         client.post("/api/send" + q + "&token=no", headers=headers).status_code == 409
@@ -220,8 +244,8 @@ def test_db_and_manual_preview(client, monkeypatch):
     assert (
         client.post(
             "/api/send" + q + "&token=" + preview["token"], headers=headers
-        ).json()
-        == "simulated"
+        ).status_code
+        == 403
     )
     assert (
         client.post(
@@ -262,7 +286,7 @@ def test_scheduled_yesterday_once(client):
     ):
         m.tick()
         m.tick()
-        post.assert_called_once_with(t.date() - timedelta(days=1), s)
+        post.assert_called_once_with(t.date() - timedelta(days=1), s, method="auto")
 
 
 def test_elapsed_time_includes_idle_periods():
@@ -351,3 +375,36 @@ def test_repair_without_post(client):
     fixed = m.history(m.logs.c.id == idx)[0]
     assert fixed["status"] == "ok" and fixed["data"]["response"] == receipt
     assert m.history(m.logs.c.id == partial)[0]["status"] == "unknown"
+
+
+def test_legacy_schedule(client, monkeypatch):
+    initial = m.config().model_dump()
+    monkeypatch.setattr(m, "sending_enabled", lambda: True)
+    with patch.object(m, "get", return_value={**initial, "test": True, "auto": True}):
+        assert not m.config().auto
+    with patch.object(m, "get", return_value={**initial, "test": False, "auto": True}):
+        assert m.config().auto
+    assert "test" not in initial
+
+
+@pytest.mark.parametrize("method,offset", [("manual", 15), ("auto", 16)])
+def test_history_methods(client, monkeypatch, method, offset):
+    d = today() - timedelta(days=offset)
+    s = m.config()
+    s.code = "11256"
+    assert m.calculate(d, s)
+    monkeypatch.setattr(m, "sending_enabled", lambda: True)
+    with patch.object(
+        m.httpx,
+        "post",
+        return_value=httpx.Response(
+            200, json={"ok": True, "saved": 32, "rejected": []}
+        ),
+    ) as post:
+        assert m.send(d, s, method=method) == "ok"
+        with pytest.raises(m.HTTPException):
+            m.send(d, s, method="auto" if method == "manual" else "manual")
+        post.assert_called_once()
+    summary = m.overview(d, d)
+    assert summary["records"][0]["data"]["method"] == method
+    assert not summary["missing"]
