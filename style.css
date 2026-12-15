@@ -345,3 +345,19 @@ pre {
 .journey b {
   font-size: 32px;
 }
+.sqlEditor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 17rem;
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid #bfd5d7;
+  border-radius: 10px;
+  color: #103853;
+  background: #f5fafb;
+  font: 14px/1.65 Consolas, monospace;
+}
+.sqlEditor details {margin: 1rem 0}
+.sqlEditor summary {cursor:pointer;color:#066e73}
+.sqlEditor pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.sqlEditor select {max-width:100%}

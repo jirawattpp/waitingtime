@@ -39,6 +39,10 @@ from engine import (
     days,
     env,
     mapping,
+    sql_parts,
+    check_query,
+    query,
+    version,
     merged_stats,
     now,
     payload,
@@ -131,7 +135,9 @@ def config():
     saved = get(settings, "config", {})
     if saved.pop("test", False) or not sending_enabled():
         saved["auto"] = False
-    return Settings(**saved)
+    s = Settings(**saved)
+    s._parts = get(settings, "sql_active")
+    return s
 
 
 @contextmanager
@@ -619,7 +625,7 @@ def database(body: dict, save: bool = False):
                 422, "ตรวจสอบ Host พอร์ต ชื่อฐานข้อมูล ผู้ใช้ และรหัสผ่าน"
             ) from None
         try:
-            rooms = registry(cfg)
+            rooms = registry(cfg, config()._parts)
         except (MySQLError, ValueError, OSError) as exc:
             code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else "-"
             raise HTTPException(
@@ -651,6 +657,110 @@ def database(body: dict, save: bool = False):
         return (
             "บันทึกแล้ว • ปิดส่งอัตโนมัติแล้ว" if save else "เชื่อมต่อและตรวจ SQL ผ่าน"
         ) + f" • พบ {len(rooms)} ห้อง"
+
+
+@app.get("/api/sql", dependencies=auth)
+def sql_editor():
+    defaults = sql_parts()
+    parts = get(settings, "sql_active") or defaults
+    return {
+        "parts": parts,
+        "defaults": defaults,
+        "base": version(parts),
+        "history": get(settings, "sql_history", []),
+    }
+
+
+sql_checks = {}
+
+
+@app.post("/api/sql", dependencies=auth)
+def edit_sql(
+    request: Request, day: date, base: str, parts: dict[str, str], token: str = ""
+):
+    with exclusive():
+        if DEMO or day > today():
+            raise HTTPException(409, "เลือกวันที่ไม่เกินวันนี้และใช้ฐาน XE4 ที่ตั้งค่าไว้")
+        s = config()
+        previous = s._parts or sql_parts()
+        if base != version(previous):
+            raise HTTPException(409, "SQL เปลี่ยนแล้ว กรุณาโหลดหน้าใหม่")
+        try:
+            check_query(parts)
+        except ValueError:
+            raise HTTPException(
+                422,
+                "ใช้ WITH ... SELECT ชุดเดียว คง %(day)s และ %(deps)s อย่างละหนึ่งจุด ห้ามใช้ ; หรือคำสั่งเขียนข้อมูล",
+            ) from None
+        key = request.cookies.get("wt")
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [base, query(parts), str(day), s.model_dump(), get(settings, "xe4")],
+                sort_keys=True,
+            ).encode()
+        ).digest()
+        if token:
+            if sql_checks.pop(key, None) != (fingerprint, token) or time.time() > float(
+                token.split(".")[0]
+            ):
+                raise HTTPException(409, "กรุณาตรวจ SQL อีกครั้งก่อนบันทึก")
+            old = get(settings, "sql_history", [])
+            old.insert(0, {"parts": previous, "version": base, "time": stamp()})
+            s.auto = False
+            with db.begin() as c:
+                for k, v in [
+                    (
+                        "sql_active",
+                        None if query(parts) == query(sql_parts()) else parts,
+                    ),
+                    ("sql_history", old[:5]),
+                    ("config", s.model_dump()),
+                    ("clock", {}),
+                ]:
+                    c.execute(settings.delete().where(settings.c.key == k))
+                    c.execute(settings.insert().values(key=k, data=v))
+            log("sql", "updated", today(), before=base, after=version(parts))
+            return "บันทึก SQL แล้ว • พักส่งอัตโนมัติ กรุณาประมวลผลและตรวจยอดก่อนเปิดอีกครั้ง"
+        s._parts = parts
+        try:
+            data = aggregate(day, s, *source(day, s, connection()))
+        except (
+            MySQLError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            ArithmeticError,
+        ) as exc:
+            code = (
+                exc.args[0]
+                if isinstance(exc, MySQLError)
+                and exc.args
+                and isinstance(exc.args[0], int)
+                else "-"
+            )
+            raise HTTPException(
+                422, f"ตรวจ SQL ไม่ผ่าน (รหัส {code}) ตรวจการเชื่อมต่อ ชื่อคอลัมน์ และชนิดข้อมูล"
+            ) from None
+        rows = data["stats"]
+        count = sum(r["count"] for r in rows)
+        n = [sum(r["n"][i] for r in rows) for i in range(3)]
+        avg = [
+            round(sum(r["total"][i] for r in rows) / num, 1) if num else None
+            for i, num in enumerate(n)
+        ]
+        if not data["issues"]:
+            token = str(int(time.time() + 600)) + "." + secrets.token_hex(16)
+            sql_checks.clear()
+            sql_checks[key] = (fingerprint, token)
+        return {
+            "count": count,
+            "n": n,
+            "avg": avg,
+            "issues": data["issues"],
+            "warnings": data["warnings"],
+            "token": token,
+        }
 
 
 @app.post("/api/settings", dependencies=auth)

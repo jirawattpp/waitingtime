@@ -349,7 +349,11 @@ function Dashboard() {
           <thead>
             <tr>
               {list[0] &&
-                ["รายการ", ...titles].map((t) => <th key={t}>{t}</th>)}
+                [
+                  "รายการ",
+                  "ผู้รับบริการ (ครั้ง)",
+                  ...titles.slice(1).map((t) => t + "เฉลี่ย (นาที)"),
+                ].map((t) => <th key={t}>{t}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -691,6 +695,175 @@ function History({ items }) {
     </details>
   ));
 }
+const labels = {
+  departments: "ทะเบียนแผนก",
+  visits: "ลงทะเบียน",
+  appointments: "นัด / มาเอง",
+  investigation: "LAB / X-RAY",
+  admission: "เงื่อนไข Visit / Admit",
+  last_service: "จุดบริการสุดท้าย",
+  screening: "เวลาคัดกรอง",
+  doctor: "เวลาพบแพทย์",
+  pharmacy: "คิวและจ่ายยา",
+  groups: "กลุ่มผู้ป่วยใน SQL",
+  screen_wait: "สูตรรอคัดกรอง",
+  doctor_wait: "สูตรรอพบแพทย์",
+  drug_wait: "สูตรรอรับยา",
+  output: "ผลลัพธ์และเวลารวม",
+};
+function SqlEditor({ run, M, demo }) {
+  const [doc, D] = useState<any>(),
+    [parts, P] = useState<any>(),
+    [section, S] = useState("screening"),
+    [day, Y] = useState(iso(-1)),
+    [result, R] = useState<any>();
+  function change(p) {
+    P(p);
+    R(null);
+    M("");
+  }
+  async function loadSql() {
+    const x = await api("sql");
+    D(x);
+    P(x.parts);
+    R(null);
+  }
+  useEffect(() => {
+    run(loadSql);
+  }, []);
+  if (!doc) return null;
+  const endpoint = "sql?day=" + day + "&base=" + doc.base;
+  return (
+    <article className="sqlEditor">
+      <h2>SQL สำหรับ HOSxP XE4</h2>
+      <p>
+        เวอร์ชัน {doc.base} · ใช้ร่วมกันทั้ง Dashboard และ สสจ.
+        แก้ทีละส่วนแล้วตรวจทั้งชุดก่อนบันทึก
+      </p>
+      <p>
+        คงตัวแปร %(day)s และ %(deps)s รวมถึงชื่อคอลัมน์ผลลัพธ์ ระบบจัดกลุ่ม A1–W4 จาก
+        registered, appointed และ investigated ใน Python
+      </p>
+      <div className="row">
+        <label>
+          ส่วนที่แก้ไข
+          <select value={section} onChange={(e) => S(e.target.value)}>
+            {Object.keys(doc.defaults).map((k) => (
+              <option key={k} value={k}>
+                {labels[k] || k}
+                {parts[k] !== doc.parts[k] ? " • แก้ไข" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          onClick={() => change({ ...parts, [section]: doc.parts[section] })}
+        >
+          ยกเลิกการแก้ส่วนนี้
+        </button>
+        <button
+          onClick={() => change({ ...parts, [section]: doc.defaults[section] })}
+        >
+          คืนค่าเริ่มต้นส่วนนี้
+        </button>
+      </div>
+      <textarea
+        key={section}
+        aria-label="SQL"
+        spellCheck={false}
+        value={parts[section]}
+        onChange={(e) => change({ ...parts, [section]: e.target.value })}
+      />
+      <details>
+        <summary>ดู SQL ทั้งชุด</summary>
+        <pre>
+          {Object.keys(doc.defaults)
+            .map((k) => parts[k].trimEnd())
+            .join("\n")}
+        </pre>
+      </details>
+      <details>
+        <summary>คืนค่าทั้งชุดและเวอร์ชันย้อนหลัง</summary>
+        <p>เลือกเพื่อโหลดลงช่องแก้ไข จากนั้นตรวจและบันทึกเพื่อใช้งาน</p>
+        <div className="row">
+          <button onClick={() => change(doc.defaults)}>ต้นฉบับทั้งหมด</button>
+          {doc.history.map((h, i) => (
+            <button key={i} onClick={() => change(h.parts)}>
+              {h.version} · {new Date(h.time).toLocaleString("th-TH")}
+            </button>
+          ))}
+        </div>
+      </details>
+      {demo ? (
+        <p>การตรวจและบันทึกต้องใช้ฐาน XE4</p>
+      ) : (
+        <div className="row">
+          <label>
+            วันที่ตรวจ
+            <input
+              type="date"
+              value={day}
+              max={iso()}
+              onChange={(e) => {
+                Y(e.target.value);
+                R(null);
+              }}
+            />
+          </label>
+          <button
+            disabled={!day}
+            onClick={() =>
+              run(async () => {
+                R(null);
+                R(await api(endpoint, parts));
+              })
+            }
+          >
+            ตรวจ SQL และดูยอด
+          </button>
+          <button
+            className="primary"
+            disabled={
+              !result?.token ||
+              Object.keys(doc.defaults).every(
+                (k) => parts[k].trimEnd() === doc.parts[k].trimEnd(),
+              )
+            }
+            onClick={() =>
+              run(async () => {
+                if (!confirm("ใช้ SQL ทั้งชุดและพักการส่งอัตโนมัติ?")) return;
+                M(await api(endpoint + "&token=" + result.token, parts));
+                await loadSql();
+              })
+            }
+          >
+            บันทึก SQL ทั้งชุด
+          </button>
+        </div>
+      )}
+      {result && (
+        <div className="notice">
+          <b>
+            ผู้รับบริการ {result.count} ครั้ง ·{" "}
+            {result.token ? "ตรวจผ่าน ผลใช้ได้ 10 นาที" : "ยังบันทึกไม่ได้"}
+          </b>
+          {result.avg.map((v, i) => (
+            <div key={i}>
+              {titles[i + 1]}เฉลี่ย {v ?? "—"} นาที จาก {result.n[i]} ครั้ง
+            </div>
+          ))}
+          {Object.entries({ ...result.issues, ...result.warnings }).map(
+            ([k, v]) => (
+              <div key={k}>
+                {k} · {String(v)}
+              </div>
+            ),
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
 function Admin() {
   const [a, A] = useState(iso(-7)),
     [b, B] = useState(iso(-1)),
@@ -730,6 +903,7 @@ function Admin() {
             ["", "ภาพรวมและประมวลผล"],
             ["/submissions", "ส่งข้อมูล สสจ."],
             ["/database", "ฐานข้อมูล HOSxP"],
+            ["/sql", "แก้ไข SQL"],
             ["/settings", "ตั้งค่าระบบ"],
           ].map(([link, title]) => (
             <a
@@ -748,7 +922,9 @@ function Admin() {
         )}
         {d && (
           <fieldset disabled={busy}>
-            {path.endsWith("database") ? (
+            {path.endsWith("/sql") ? (
+              <SqlEditor run={run} M={M} demo={d.demo} />
+            ) : path.endsWith("database") ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();

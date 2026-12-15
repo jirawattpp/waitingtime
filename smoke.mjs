@@ -81,6 +81,13 @@ try {
   await page.locator("[type=password]").fill(pwd);
   await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
   await page.getByText("สถานะการทำงาน").waitFor();
+  await page.getByText("แก้ไข SQL", { exact: true }).click();
+  await page.getByText("SQL สำหรับ HOSxP XE4").waitFor();
+  const sql = page.getByLabel("SQL", { exact: true });
+  assert((await sql.inputValue()).includes("opdscreen_bp"));
+  await sql.fill("changed");
+  await page.getByText("ยกเลิกการแก้ส่วนนี้").click();
+  assert((await sql.inputValue()).includes("opdscreen_bp"));
   await page.getByText("ส่งข้อมูล สสจ.", { exact: true }).click();
   await page.getByText("ดึงข้อมูลและตรวจสอบ").click();
   await page.getByText(/ผลตรวจสอบมีอายุ/).waitFor();

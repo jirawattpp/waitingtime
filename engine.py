@@ -1,6 +1,7 @@
 import hashlib
 import os
 import random
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -36,8 +37,41 @@ KEYS = ["screen", "doctor", "drug"]
 SQL = Path("sql")
 
 
-def version():
-    return hashlib.sha256((SQL / "xe4.sql").read_bytes()).hexdigest()[:12]
+def sql_parts():
+    chunks = re.split(
+        r"^-- section: (\w+)\n", (SQL / "xe4.sql").read_text("utf8"), flags=re.MULTILINE
+    )
+    return dict(zip(chunks[1::2], chunks[2::2]))
+
+
+def query(parts):
+    return "".join(parts[k].rstrip() + "\n" for k in sql_parts())
+
+
+def version(parts):
+    return hashlib.sha256(query(parts).encode()).hexdigest()[:12]
+
+
+def check_query(parts):
+    if set(parts) != set(sql_parts()) or any(not v.strip() for v in parts.values()):
+        raise ValueError
+    sql = query(parts)
+    text = re.sub(r"-- [^\n]*", "", sql)
+    if len(sql.encode()) > 48000 or not re.match(r"\s*WITH\s", text, re.IGNORECASE):
+        raise ValueError
+    if re.search(
+        r"[;@#\\\x00]|/\*|--|\b(insert|update|delete|replace|drop|alter|create|call|execute|into|outfile|dumpfile|load_file|sleep|benchmark|get_lock|release_lock|set|grant|revoke|truncate|lock|procedure|union|information_schema|performance_schema|mysql|sys)\b",
+        sql.replace("-- ", ""),
+        re.IGNORECASE,
+    ):
+        raise ValueError
+    for key in ("day", "deps"):
+        marker = "%(" + key + ")s"
+        if text.count(marker) != 1:
+            raise ValueError
+        text = text.replace(marker, "?")
+    if "%" in text:
+        raise ValueError
 
 
 SEND_KSK = set(
@@ -61,6 +95,7 @@ class Schedule(BaseModel):
 
 
 class Settings(BaseModel):
+    _parts: dict | None = None
     hospital: str = Field(
         default=env("HOSP_NAME", "โรงพยาบาลวังทอง"), min_length=1, max_length=100
     )
@@ -120,7 +155,11 @@ class Settings(BaseModel):
 
 
 def mapping(s):
-    return [s.code, [x.model_dump() for x in s.departments], version()]
+    return [
+        s.code,
+        [x.model_dump() for x in s.departments],
+        version(s._parts or sql_parts()),
+    ]
 
 
 def sample(day, s):
@@ -161,7 +200,7 @@ def connect(cfg):
     )
 
 
-def registry(cfg):
+def registry(cfg, parts=None):
     with connect(cfg) as db, db.cursor() as c:
         c.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         c.execute(
@@ -178,7 +217,7 @@ def registry(cfg):
             if r["name"] and r["room"]
         ]
         c.execute(
-            "EXPLAIN " + (SQL / "xe4.sql").read_text("utf8"),
+            "EXPLAIN " + query(parts or sql_parts()),
             dict(day=today(), deps=("062",)),
         )
         if not result:
@@ -196,7 +235,22 @@ def source(day, s, cfg=None):
     with connect(cfg) as db, db.cursor() as c:
         c.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         args = dict(day=day, deps=deps)
-        c.execute((SQL / "xe4.sql").read_text("utf8"), args)
+        c.execute("SET SESSION max_statement_time=75")
+        c.execute(query(s._parts or sql_parts()), args)
+        if [col[0] for col in c.description] != [
+            "dept",
+            "spclty_code",
+            "registered",
+            "elapsed_sec",
+            "appointed",
+            "investigated",
+            "admitted",
+            "delivery",
+            "screen",
+            "doctor",
+            "drug",
+        ]:
+            raise ValueError("output columns")
         rows = c.fetchall()
         c.execute(
             """SELECT main_dep AS dept,COUNT(DISTINCT vn) AS total FROM ovst

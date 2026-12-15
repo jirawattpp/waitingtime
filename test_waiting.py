@@ -408,3 +408,40 @@ def test_history_methods(client, monkeypatch, method, offset):
     summary = m.overview(d, d)
     assert summary["records"][0]["data"]["method"] == method
     assert not summary["missing"]
+
+
+def test_sql_editor(client, monkeypatch):
+    with TestClient(m.app) as anon:
+        assert anon.get("/api/sql").status_code == 401
+        assert anon.post("/api/sql", headers=headers).status_code == 401
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    doc = client.get("/api/sql").json()
+    parts = doc["parts"]
+    assert len(parts) == 14
+    url = f"/api/sql?day={day}&base={doc['base']}"
+
+    def send(p, token=""):
+        return client.post(url + "&token=" + token, headers=headers, json=p)
+
+    assert send(parts).status_code == 409
+    monkeypatch.setattr(m, "DEMO", False)
+    monkeypatch.setattr(m, "connection", lambda: None)
+    for bad in ["; DELETE FROM x", " INTO OUTFILE 'a'", "/* hidden */", " SLEEP(10)"]:
+        assert send({**parts, "output": parts["output"] + bad}).status_code == 422
+    assert send({**parts, "admission": "WHERE TRUE"}).status_code == 422
+    original = m.get(m.daily, day)
+    edited = {**parts, "screening": parts["screening"].replace("MIN(", "MAX(")}
+    checked = send(edited).json()
+    assert checked["count"] > 0 and checked["token"]
+    assert m.get(m.daily, day) == original
+    assert send(parts, checked["token"]).status_code == 409
+    checked = send(edited).json()
+    assert send(edited, checked["token"]).is_success
+    assert not m.config().auto
+    assert m.config()._parts == edited
+    assert send(parts).status_code == 409
+    newer = client.get("/api/sql").json()
+    assert newer["history"][0]["parts"] == parts
+    url = f"/api/sql?day={day}&base={newer['base']}"
+    assert send(parts, send(parts).json()["token"]).is_success
+    assert m.config()._parts is None
