@@ -47,6 +47,20 @@ try {
   await page.screenshot({ path: "dist/flow-check.png" });
   await page.getByRole("button", { name: "ฉุกเฉิน", exact: true }).click();
   await page.getByText(/วันนี้ · ฉุกเฉิน/).waitFor();
+  const inactive = page.locator('g[aria-label="จุดคัดกรอง"]');
+  assert.equal(await inactive.getAttribute("aria-disabled"), "true");
+  assert.equal(
+    await inactive.evaluate((el) => getComputedStyle(el).filter),
+    "grayscale(1)",
+  );
+  assert.equal(
+    await page
+      .locator('g[aria-label="ฉุกเฉิน ER"]')
+      .getAttribute("aria-disabled"),
+    "false",
+  );
+  await page.getByRole("button", { name: "ทั้งหมด", exact: true }).click();
+  assert.equal(await inactive.getAttribute("aria-disabled"), "false");
   await page.getByText("จัดผัง", { exact: true }).click();
   const reg = page.locator('g[aria-label="เวชระเบียน"]');
   const start = await reg.getAttribute("transform"),

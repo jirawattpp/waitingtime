@@ -60,7 +60,7 @@ const stations: [string, string, number, number, string, any, string][] = [
     320,
     "#18834b",
     FilePenLine,
-    "บันทึกความดันแล้ว ยังไม่พบ service1 หรือเหตุการณ์ถัดไป",
+    "บันทึกความดันแล้ว ยังไม่พบเวลาเริ่มนับรอพบแพทย์ (service1) หรือเหตุการณ์ถัดไป",
   ],
   [
     "special",
@@ -87,7 +87,7 @@ const stations: [string, string, number, number, string, any, string][] = [
     320,
     "#20639a",
     Stethoscope,
-    "มี service1 แต่ยังไม่พบเวลาเริ่มตรวจ หรือมีรายการ OPD-DOCTOR จนถึงก่อนพบสถานะถัดไป",
+    "เริ่มนับรอพบแพทย์จากเวลาใน service1 จนแพทย์เริ่มตรวจ จากนั้นใช้เวลาเริ่มและสิ้นสุด OPD-DOCTOR แยกสถานะการตรวจ",
   ],
   [
     "xray",
@@ -251,6 +251,15 @@ export function Flow() {
   const stale = data?.time && clock - Date.parse(data.time) > 7 * 60000;
   const total = (n) =>
     n ? (n.wait || 0) + (n.active || 0) + (n.record || 0) : 0;
+  function disabled(i: number) {
+    const id = stations[i][0];
+    return (
+      !edit &&
+      filter === "er" &&
+      id !== "er" &&
+      (missing.includes(id) || total(g?.nodes[id]) === 0)
+    );
+  }
   const move = (i, x, y) =>
     P((p) =>
       p.map((v, j) =>
@@ -453,7 +462,10 @@ export function Flow() {
                 color = stations[a][4],
                 w = label.length * 5 + 10;
               return (
-                <g key={i}>
+                <g
+                  key={i}
+                  className={disabled(a) || disabled(b) ? "flowMuted" : ""}
+                >
                   <path
                     className="route"
                     d={d}
@@ -500,11 +512,17 @@ export function Flow() {
               return (
                 <g
                   role="button"
-                  tabIndex={0}
+                  tabIndex={disabled(i) ? -1 : 0}
+                  aria-disabled={disabled(i)}
+                  className={disabled(i) ? "flowMuted" : ""}
                   aria-label={name}
                   key={id}
                   style={{
-                    cursor: edit ? "move" : "pointer",
+                    cursor: disabled(i)
+                      ? "not-allowed"
+                      : edit
+                        ? "move"
+                        : "pointer",
                     touchAction: edit ? "none" : "auto",
                   }}
                   transform={`translate(${x - 68} ${y - 48})`}
@@ -533,9 +551,11 @@ export function Flow() {
                               ? 8
                               : 0),
                       );
-                    } else if (e.key === "Enter") T(i);
+                    } else if (!disabled(i) && e.key === "Enter") T(i);
                   }}
-                  onClick={() => !edit && T(detail === i ? null : i)}
+                  onClick={() =>
+                    !disabled(i) && !edit && T(detail === i ? null : i)
+                  }
                 >
                   <title>{desc}</title>
                   <rect
@@ -600,7 +620,7 @@ export function Flow() {
             })}
           </svg>
         </article>
-        {detail !== null && (
+        {detail !== null && !disabled(detail) && (
           <article className="row">
             <Users size={20} />
             <b>{stations[detail][1]}</b>

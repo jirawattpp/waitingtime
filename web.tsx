@@ -704,7 +704,7 @@ const labels = {
   investigation: "LAB / X-RAY",
   admission: "เงื่อนไข Visit / Admit",
   last_service: "จุดบริการสุดท้าย",
-  screening: "เวลาคัดกรอง",
+  screening: "เวลาคัดกรองและเริ่มนับรอพบแพทย์",
   doctor: "เวลาพบแพทย์",
   pharmacy: "คิวและจ่ายยา",
   groups: "กลุ่มผู้ป่วยใน SQL",
@@ -746,6 +746,12 @@ function SqlEditor({ run, M, demo }) {
         คงตัวแปร %(day)s และ %(deps)s รวมถึงชื่อคอลัมน์ผลลัพธ์ ระบบจัดกลุ่ม A1–W4 จาก
         registered, appointed และ investigated ใน Python
       </p>
+      {["screening", "doctor_wait"].includes(section) && (
+        <p className="notice">
+          เวลาเริ่มนับรอพบแพทย์ (service_time.service1) ใช้เวลาแรกของแต่ละ Visit
+          เป็นจุดเริ่มคำนวณ จนถึงเวลาเริ่มตรวจของแพทย์ (OPD-DOCTOR)
+        </p>
+      )}
       <div className="row">
         <label>
           ส่วนที่แก้ไข

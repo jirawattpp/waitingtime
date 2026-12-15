@@ -24,7 +24,7 @@ def classify(r):
         return "er", "record"
     if r["doctor_start"] or r["doctor_end"]:
         return "doctor", "record" if r["doctor_end"] else "active"
-    if r["history_end"]:
+    if r["doctor_wait_started"]:
         return "doctor", "wait"
     if r["screened"]:
         return "history", "active" if r["screen_start"] else "record"
@@ -60,7 +60,7 @@ def snapshot(day, s, cfg):
         for _ in range(459):
             r = {
                 k: False
-                for k in "admitted referred home dispensed queued receipt er doctor_start doctor_end history_end screened screen_start registered lab xray".split()
+                for k in "admitted referred home dispensed queued receipt er doctor_start doctor_end doctor_wait_started screened screen_start registered lab xray".split()
             }
             r[
                 rng.choices(
@@ -104,7 +104,7 @@ def snapshot(day, s, cfg):
           EXISTS(SELECT 1 FROM lab_head l WHERE l.vn=o.vn) AS lab,
           EXISTS(SELECT 1 FROM xray_report x WHERE x.vn=o.vn) AS xray,
           EXISTS(SELECT 1 FROM opdscreen_bp b WHERE b.vn=o.vn AND b.screen_time IS NOT NULL) AS screened,
-          EXISTS(SELECT 1 FROM service_time s WHERE s.vn=o.vn AND s.service1 IS NOT NULL) AS history_end,
+          EXISTS(SELECT 1 FROM service_time s WHERE s.vn=o.vn AND s.service1 IS NOT NULL) AS doctor_wait_started,
           EXISTS(SELECT 1 FROM rx_stat r WHERE r.vn=o.vn AND r.dispense_datetime IS NOT NULL) AS dispensed,
           COALESCE((SELECT q.rx_queue_group_id FROM ovst_rx_queue q WHERE q.vn=o.vn
              ORDER BY q.rx_queue_date DESC,q.rx_queue_time DESC,q.ovst_rx_queue_id DESC LIMIT 1),0) IN (2,3,4) AS queued,

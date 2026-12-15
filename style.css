@@ -378,7 +378,9 @@ pre {
 .flowTools [aria-pressed=true],.flowTools .primary {background:#1e6392;color:white;border-color:#1e6392}
 .flowPage .flowChart {overflow:auto;padding:0}
 .flowChart svg {display:block;user-select:none}
-.flowChart g[role=button]:hover rect {stroke-width:3px}
+.flowChart g[role=button]:not(.flowMuted):hover rect {stroke-width:3px}
+.flowChart .flowMuted {filter:grayscale(1);opacity:.46}
+.flowChart .flowMuted .route {animation:none}
 .flowChart .route {stroke-dasharray:7 6;animation:traffic 1.8s linear infinite}
 .flowPage main>p {font-size:14px;color:#536781}
 @keyframes traffic {to {stroke-dashoffset:-26}}
