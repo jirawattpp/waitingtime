@@ -23,6 +23,8 @@ visits AS (
 events AS (
     -- ผูกด้วย VN เพื่อรองรับการจ่ายยาข้ามวัน และไม่เพิ่มจำนวน Visit จากรายการซ้ำ
     SELECT v.*,
+           (SELECT MAX(TIMESTAMP(s.vstdate,COALESCE(s.service7,s.service6,s.service5,s.service2)))
+              FROM service_time s WHERE s.vn = v.vn) AS last_service_at,
            (SELECT MIN(TIMESTAMP(b.screen_date,b.screen_time))
               FROM opdscreen_bp b WHERE b.vn = v.vn) AS scr_at,
            (SELECT MIN(TIMESTAMP(s.vstdate,s.service1))
@@ -59,6 +61,7 @@ measured AS (
     FROM events e
 )
 SELECT main_dep AS dept, spclty_code, regis_at AS registered,
+       TIMESTAMPDIFF(SECOND,regis_at,last_service_at) AS elapsed_sec,
        CASE visit_type WHEN 'A' THEN 1 WHEN 'W' THEN 0 WHEN 'T' THEN 0 END AS appointed,
        has_investigation AS investigated, 0 AS admitted,
        CASE WHEN main_dep='051' THEN 1 ELSE 0 END AS delivery,

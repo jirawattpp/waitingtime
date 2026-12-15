@@ -79,6 +79,7 @@ class Settings(BaseModel):
         else []
     )
     goals: tuple[int, int, int] = (15, 45, 20)
+    total_goal: int = Field(default=120, ge=1, le=1440)
     refresh: Schedule = Schedule(minutes=15, at="00:30")
     send: Schedule = Schedule(minutes=0, at="02:00")
     auto: bool = False
@@ -146,6 +147,7 @@ def sample(day, s):
                 screen=rng.randint(4, 18) + j,
                 doctor=rng.randint(10, 60) + j * 6 + day.day % 8,
                 drug=rng.randint(3, 25) + j,
+                elapsed_sec=60 * (45 + (i * 7 + j * 9 + day.day) % 130),
             )
 
 
@@ -224,6 +226,8 @@ def aggregate(day, s, rows, reference):
             name=d.name,
             group=g,
             count=0,
+            elapsed_sum=0,
+            elapsed_bins={},
             total=[0] * 3,
             n=[0] * 3,
         )
@@ -258,6 +262,12 @@ def aggregate(day, s, rows, reference):
         a = stats[dept, g]
         a["count"] += 1
         counts[dept] += 1
+        elapsed = r.get("elapsed_sec")
+        if elapsed is not None and elapsed >= 0:
+            # Whole-minute targets: 120m01s must not pass a 120-minute target.
+            bucket = str((int(elapsed) + 59) // 60)
+            a["elapsed_bins"][bucket] = a["elapsed_bins"].get(bucket, 0) + 1
+            a["elapsed_sum"] += int(elapsed)
         for i, k in enumerate(KEYS):
             value = 0 if i == 2 and r["delivery"] else r[k]
             if value is None or value < 0:

@@ -89,6 +89,7 @@ logs = Table(
 )
 lock = threading.Lock()
 sessions = {}
+credential_lock = threading.Lock()
 
 
 def get(t, key, default=None):
@@ -232,6 +233,50 @@ def preview(day, s):
     )
 
 
+def confirmed_receipt(response, expected):
+    code, _, raw = response.partition(" ")
+    if code not in ("200", "201") or expected <= 0:
+        return False
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    if set(body) == {"success"}:
+        return body["success"] is True
+    return (
+        body.get("ok") is True
+        and type(body.get("saved")) is int
+        and body["saved"] == expected
+        and body.get("rejected") == []
+        and not body.get("error")
+        and body.get("success", True) is True
+    )
+
+
+def repair_receipts():
+    # Reclassify stored confirmations only. Never post or override manual decisions.
+    with db.begin() as c:
+        records = c.execute(
+            select(logs.c.id, logs.c.data).where(
+                logs.c.kind == "send", logs.c.status == "unknown"
+            )
+        ).all()
+        for ident, data in records:
+            if not data.get("confirmed_by_admin") and confirmed_receipt(
+                data.get("response") or "", len(data.get("rows") or [])
+            ):
+                c.execute(
+                    logs.update()
+                    .where(logs.c.id == ident, logs.c.status == "unknown")
+                    .values(
+                        status="ok",
+                        data={**data, "original": "unknown", "verified_at": stamp()},
+                    )
+                )
+
+
 def send(day, s, token=None):
     p = preview(day, s)
     if token and token != p["token"]:
@@ -257,17 +302,10 @@ def send(day, s, token=None):
         response = str(res.status_code) + " " + res.text[:1500]
         if 400 <= res.status_code < 500 and res.status_code not in (408, 409):
             status = "failed"
-        if (
-            res.status_code in (200, 201)
-            and isinstance(res.json(), dict)
-            and set(res.json()) == {"success"}
-            and res.json()["success"] is True
-        ):
+        if confirmed_receipt(response, len(p["rows"])):
             status = "ok"
     except httpx.HTTPError as e:
         response = type(e).__name__
-    except ValueError:
-        pass
     with db.begin() as c:
         c.execute(
             logs.update()
@@ -331,6 +369,7 @@ async def lifespan(app):
     if env("DATA_MODE", "demo") != mode or get(settings, "mode", mode) != mode:
         raise RuntimeError("Use a separate volume per mode")
     put(settings, "mode", mode)
+    repair_receipts()
     if get(settings, "config") and env("ALLOW_LIVE") != "yes":
         put(settings, "config", config().model_dump())
     if DEMO and not get(daily, today()):
@@ -381,15 +420,59 @@ def admin(request: Request):
 auth = [Depends(admin)]
 
 
+def derive_password(value, salt):
+    return hashlib.scrypt(
+        value.encode(), salt=salt, n=2**17, r=8, p=1, maxmem=256 * 1024 * 1024
+    ).hex()
+
+
+def matches_password(value):
+    saved = get(settings, "admin_password")
+    if saved is None:
+        return hmac.compare_digest(value.encode(), password.encode())
+    return hmac.compare_digest(
+        derive_password(value, bytes.fromhex(saved["salt"])), saved["hash"]
+    )
+
+
+@app.post("/api/password", dependencies=auth)
+def change_password(request: Request, body: dict):
+    old, new, confirm = (body.get(k) for k in ("current", "new", "confirm"))
+    if (
+        not all(isinstance(v, str) for v in (old, new, confirm))
+        or not 12 <= len(new) <= 256
+        or not new.strip()
+    ):
+        raise HTTPException(422, "ใช้รหัสผ่านใหม่ 12–256 ตัวอักษร")
+    if new != confirm or new == old:
+        raise HTTPException(422, "รหัสใหม่ต้องต่างจากรหัสเดิม และกรอกให้ตรงกันทั้งสองช่อง")
+    with credential_lock:
+        admin(request)
+        if not matches_password(old):
+            log("password", "failed")
+            raise HTTPException(403, "รหัสผ่านปัจจุบันไม่ถูกต้อง")
+        salt = secrets.token_bytes(16)
+        put(
+            settings,
+            "admin_password",
+            dict(salt=salt.hex(), hash=derive_password(new, salt)),
+        )
+        sessions.clear()
+        reviews.clear()
+        log("password", "updated")
+    r = JSONResponse({"ok": True})
+    r.delete_cookie("wt")
+    return r
+
+
 @app.post("/api/login")
 def login(body: dict):
-    if not hmac.compare_digest(
-        str(body.get("password", "")).encode(), password.encode()
-    ):
-        log("login", "failed")
-        raise HTTPException(401, "รหัสผ่านไม่ถูกต้อง")
-    token = secrets.token_urlsafe(32)
-    sessions[token] = time.time() + 28800
+    with credential_lock:
+        if not matches_password(str(body.get("password", ""))):
+            log("login", "failed")
+            raise HTTPException(401, "รหัสผ่านไม่ถูกต้อง")
+        token = secrets.token_urlsafe(32)
+        sessions[token] = time.time() + 28800
     log("login", "ok")
     r = JSONResponse({})
     r.set_cookie(
@@ -418,6 +501,14 @@ def interval(a, b, maxdays=366):
     return days(a, b)
 
 
+def public_stat(row, goal):
+    public = row.copy()
+    bins = public.pop("elapsed_bins", {})
+    public["elapsed_n"] = sum(bins.values())
+    public["elapsed_pass"] = sum(v for k, v in bins.items() if int(k) <= goal)
+    return public
+
+
 @app.get("/api/dashboard")
 def dashboard(start: date, end: date):
     dates = list(interval(start, end))
@@ -434,6 +525,7 @@ def dashboard(start: date, end: date):
         hospital=s.hospital,
         demo=DEMO,
         goals=s.goals,
+        total_goal=s.total_goal,
         refresh=s.refresh.minutes,
         failed=bool(latest and latest[0]["status"] == "failed"),
         days=[
@@ -441,7 +533,11 @@ def dashboard(start: date, end: date):
                 day=str(d),
                 time=r.get("time"),
                 warning=bool(r.get("issues") or r.get("mapping") != current),
-                stats=[a for a in r.get("stats", []) if a.get("show", True)],
+                stats=[
+                    public_stat(a, s.total_goal)
+                    for a in r.get("stats", [])
+                    if a.get("show", True)
+                ],
             )
             for d in dates
             for r in [rows.get(str(d), {})]
@@ -626,7 +722,10 @@ def health():
 def page(request: Request):
     if request.url.path.startswith("/admin") and not signed(request):
         return RedirectResponse("/login")
-    return FileResponse(env("WEB_DIR","dist")+"/index.html")
+    return FileResponse(env("WEB_DIR", "dist") + "/index.html")
 
 
-app.mount("/assets", StaticFiles(directory=env("WEB_DIR","dist")+"/assets", check_dir=False))
+app.mount(
+    "/assets",
+    StaticFiles(directory=env("WEB_DIR", "dist") + "/assets", check_dir=False),
+)

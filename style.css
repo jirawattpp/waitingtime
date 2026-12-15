@@ -329,3 +329,19 @@ pre {
     display: block;
   }
 }
+.journey {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 36px;
+  margin-bottom: 16px;
+}
+.journey > div:first-child {
+  flex: 1 1 320px;
+}
+.journey h2 {
+  margin: 0 0 6px;
+}
+.journey b {
+  font-size: 32px;
+}

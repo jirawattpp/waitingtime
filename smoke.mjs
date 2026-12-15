@@ -16,7 +16,7 @@ const server = spawn(
       DATA_MODE: "demo",
       DB_PASSWORD: "",
       ALLOW_LIVE: "no",
-      LOCAL_DB: "smoke.db",
+      LOCAL_DB: "smoke-" + randomBytes(6).toString("hex") + ".db",
       SECURE_COOKIE: "no",
     },
   },
@@ -42,6 +42,7 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(addr);
   await page.getByText("ข้อมูลจำลอง").waitFor();
+  await page.getByText("เวลารวมเฉลี่ยตั้งแต่ลงทะเบียน").waitFor();
   const targets = await page
     .locator(".metrics small:last-child")
     .allTextContents();
@@ -76,11 +77,26 @@ try {
     .or(page.getByText("จำลองสำเร็จ", { exact: true }))
     .first()
     .waitFor();
-  await page.getByText("ฐานข้อมูล HOSxP",{exact:true}).click();
-  await page.getByText("ทดสอบการเชื่อมต่อ",{exact:true}).waitFor();
+  await page.getByText("ฐานข้อมูล HOSxP", { exact: true }).click();
+  await page.getByText("ทดสอบการเชื่อมต่อ", { exact: true }).waitFor();
   await page.getByText("ตั้งค่าระบบ", { exact: true }).click();
+  await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").fill("150");
   await page.getByText("บันทึกการตั้งค่า").click();
   await page.getByText("บันทึกแล้ว").waitFor();
+  const next = randomBytes(20).toString("hex");
+  for (const [field, value] of Object.entries({
+    current: pwd,
+    new: next,
+    confirm: next,
+  }))
+    await page.locator('input[name="' + field + '"]').fill(value);
+  await page.getByRole("button", { name: "เปลี่ยนรหัสผ่าน" }).click();
+  await page.getByText(/เปลี่ยนรหัสผ่านแล้ว/).waitFor();
+  await page.locator("[type=password]").fill(next);
+  await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
+  await page.getByText("สถานะการทำงาน").waitFor();
+  await page.goto(addr);
+  await page.getByText("เป้า ≤ 150 นาที").waitFor();
   assert.deepEqual(errors, []);
   console.log("Browser checks passed");
 } finally {

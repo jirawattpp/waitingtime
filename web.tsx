@@ -129,6 +129,9 @@ function Login() {
       >
         <Lock />
         <h1>ผู้ดูแลระบบ</h1>
+        {location.search === "?changed" && (
+          <p role="status">เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบด้วยรหัสใหม่</p>
+        )}
         <label>
           รหัสผ่าน
           <input
@@ -146,6 +149,9 @@ function Login() {
   );
 }
 type Row = {
+  elapsed_sum?: number;
+  elapsed_n?: number;
+  elapsed_pass?: number;
   code: string;
   name: string;
   group: string;
@@ -320,6 +326,11 @@ function Dashboard() {
           ? "warn"
           : "bad";
   const split = summary(rows.filter((r) => r.group[0] === "A"))[0];
+  const timed = rows.reduce((v, r) => v + (r.elapsed_n ?? 0), 0);
+  const passed = rows.reduce((v, r) => v + (r.elapsed_pass ?? 0), 0);
+  const avg = timed
+    ? rows.reduce((v, r) => v + (r.elapsed_sum ?? 0), 0) / 60 / timed
+    : null;
   const pct = values[0] ? Math.round((100 * split) / values[0]) : 0;
   function table(list) {
     return (
@@ -440,6 +451,33 @@ function Dashboard() {
                   : "โปรดตรวจสอบข้อมูลที่ยังไม่ครบหรือค้างอยู่"}
               </p>
             )}
+            <article className="journey">
+              <div>
+                <h2>เวลารวมเฉลี่ยตั้งแต่ลงทะเบียน</h2>
+                <small>ถึงจุดบริการสุดท้าย รวมช่วงรอก่อนเปิดบริการและระหว่างจุด</small>
+              </div>
+              <div>
+                <b
+                  className={
+                    avg == null ? "" : avg <= data.total_goal ? "good" : "bad"
+                  }
+                >
+                  {avg == null ? "—" : avg.toFixed(1)}
+                </b>{" "}
+                นาที
+                <small>เป้า ≤ {data.total_goal} นาที</small>
+              </div>
+              <div>
+                <b>{timed ? ((100 * passed) / timed).toFixed(1) + "%" : "—"}</b>{" "}
+                ผ่านเป้า
+                <small>
+                  {passed} จาก {timed} ครั้งที่มีเวลาครบ
+                </small>
+              </div>
+              {values[0] > timed && (
+                <small>ไม่มีเวลารวมที่ใช้ได้ {values[0] - timed} ครั้ง</small>
+              )}
+            </article>
             <section className="metrics">
               {[Users, ClipboardList, Stethoscope, Pill].map((Icon, i) => (
                 <div key={i}>
@@ -586,7 +624,19 @@ function History({ items }) {
     <details key={x.id}>
       <summary>
         {when(x.at)} · {x.kind} · {x.day} · {status[x.status] || x.status}
+        {x.kind === "send" &&
+          /^\d{3} /.test(x.data.response || "") &&
+          " · HTTP " + x.data.response.slice(0, 3)}
       </summary>
+      {x.kind === "send" && (
+        <>
+          <b>ผลตอบกลับ สสจ.</b>
+          <pre>{x.data.response || "ยังไม่มีผลตอบกลับ"}</pre>
+          {["pending", "unknown"].includes(x.status) && (
+            <p className="notice">ตรวจสอบกับจังหวัดก่อนส่งซ้ำ</p>
+          )}
+        </>
+      )}
       <pre>{JSON.stringify(x.data, null, 2)}</pre>
     </details>
   ));
@@ -723,205 +773,272 @@ function Admin() {
                 </article>
               </form>
             ) : path.endsWith("settings") ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  run(async () => {
-                    M(await api("settings", cfg));
-                    await load();
-                  });
-                }}
-              >
-                <article>
-                  <h2>ข้อมูลโรงพยาบาล</h2>
-                  <div className="row">
-                    <label>
-                      ชื่อโรงพยาบาล
-                      <input
-                        required
-                        value={cfg.hospital}
-                        onChange={(e) => set({ hospital: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      รหัส 5 หลัก
-                      <input
-                        required
-                        pattern="[0-9]{5}"
-                        value={cfg.code}
-                        onChange={(e) => set({ code: e.target.value })}
-                      />
-                    </label>
-                  </div>
-                  <h2>ทะเบียน KSK และ SPC</h2>
-                  {!cfg.departments.length && (
-                    <a href="/admin/database">
-                      ไปตั้งค่าฐานข้อมูลเพื่อโหลดทะเบียนห้องตรวจ →
-                    </a>
-                  )}
-                  <div className="scroll" style={{ maxHeight: 450 }}>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>ห้องตรวจ KSK</th>
-                          <th>SPC</th>
-                          <th>Dashboard</th>
-                          <th>ส่ง สสจ.</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cfg.departments.map((dep, i) => (
-                          <tr key={dep.source}>
-                            <td>
-                              {dep.source} · {dep.room || dep.name}
-                            </td>
-                            <td>
-                              {dep.code} · {dep.name}
-                            </td>
-                            {["show", "submit"].map((k) => (
-                              <td key={k}>
-                                <input
-                                  type="checkbox"
-                                  aria-label={k + dep.source}
-                                  disabled={
-                                    k === "submit" &&
-                                    (dep.code === "12" ||
-                                      [
-                                        "051",
-                                        "073",
-                                        "011",
-                                        "047",
-                                        "024",
-                                        "046",
-                                        "029",
-                                        "076",
-                                        "006",
-                                        "027",
-                                        "031",
-                                        "044",
-                                      ].includes(dep.source) ||
-                                      (+dep.source >= 87 && +dep.source <= 113))
-                                  }
-                                  checked={dep[k]}
-                                  onChange={(e) =>
-                                    set({
-                                      departments: cfg.departments.map(
-                                        (r, j) =>
-                                          i === j
-                                            ? { ...r, [k]: e.target.checked }
-                                            : r,
-                                      ),
-                                    })
-                                  }
-                                />
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </article>
-                <article>
-                  <h2>เป้าหมาย (นาที)</h2>
-                  <div className="row">
-                    {cfg.goals.map((v, i) => (
-                      <label key={i}>
-                        {titles[i + 1]}
+              <>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    run(async () => {
+                      M(await api("settings", cfg));
+                      await load();
+                    });
+                  }}
+                >
+                  <article>
+                    <h2>ข้อมูลโรงพยาบาล</h2>
+                    <div className="row">
+                      <label>
+                        ชื่อโรงพยาบาล
                         <input
                           required
-                          type="number"
-                          min="1"
-                          max="1440"
-                          value={v || ""}
-                          onChange={(e) =>
-                            set({
-                              goals: cfg.goals.map((x, j) =>
-                                j === i ? +e.target.value : x,
-                              ),
-                            })
-                          }
+                          value={cfg.hospital}
+                          onChange={(e) => set({ hospital: e.target.value })}
                         />
                       </label>
-                    ))}
-                  </div>
-                  <small>สีเหลืองเมื่อเกินเป้าไม่เกิน 20% สีแดงเมื่อเกินกว่านั้น</small>
-                </article>
-                <article>
-                  <h2>ตารางทำงาน · เวลาไทย</h2>
-                  {["refresh", "send"].map((k, i) => (
-                    <div className="row" key={k}>
-                      <b>{i ? "ส่งข้อมูลเมื่อวาน" : "ดึงข้อมูลวันนี้"}</b>
-                      <select
-                        value={cfg[k].minutes ? "interval" : "time"}
-                        onChange={(e) =>
-                          set({
-                            [k]: {
-                              ...cfg[k],
-                              minutes: e.target.value === "time" ? 0 : 15,
-                            },
-                          })
-                        }
-                      >
-                        <option value="interval">ทุกระยะ (นาที)</option>
-                        <option value="time">ทุกวันเวลา</option>
-                      </select>
-                      {cfg[k].minutes !== 0 ? (
+                      <label>
+                        รหัส 5 หลัก
                         <input
-                          type="number"
                           required
+                          pattern="[0-9]{5}"
+                          value={cfg.code}
+                          onChange={(e) => set({ code: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <h2>ทะเบียน KSK และ SPC</h2>
+                    {!cfg.departments.length && (
+                      <a href="/admin/database">
+                        ไปตั้งค่าฐานข้อมูลเพื่อโหลดทะเบียนห้องตรวจ →
+                      </a>
+                    )}
+                    <div className="scroll" style={{ maxHeight: 450 }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>ห้องตรวจ KSK</th>
+                            <th>SPC</th>
+                            <th>Dashboard</th>
+                            <th>ส่ง สสจ.</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cfg.departments.map((dep, i) => (
+                            <tr key={dep.source}>
+                              <td>
+                                {dep.source} · {dep.room || dep.name}
+                              </td>
+                              <td>
+                                {dep.code} · {dep.name}
+                              </td>
+                              {["show", "submit"].map((k) => (
+                                <td key={k}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={k + dep.source}
+                                    disabled={
+                                      k === "submit" &&
+                                      (dep.code === "12" ||
+                                        [
+                                          "051",
+                                          "073",
+                                          "011",
+                                          "047",
+                                          "024",
+                                          "046",
+                                          "029",
+                                          "076",
+                                          "006",
+                                          "027",
+                                          "031",
+                                          "044",
+                                        ].includes(dep.source) ||
+                                        (+dep.source >= 87 &&
+                                          +dep.source <= 113))
+                                    }
+                                    checked={dep[k]}
+                                    onChange={(e) =>
+                                      set({
+                                        departments: cfg.departments.map(
+                                          (r, j) =>
+                                            i === j
+                                              ? { ...r, [k]: e.target.checked }
+                                              : r,
+                                        ),
+                                      })
+                                    }
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </article>
+                  <article>
+                    <h2>เป้าหมาย (นาที)</h2>
+                    <div className="row">
+                      <label>
+                        เวลารวมตั้งแต่ลงทะเบียน
+                        <input
+                          required
+                          type="number"
                           min={1}
                           max={1440}
-                          value={cfg[k].minutes || ""}
+                          value={cfg.total_goal || ""}
+                          onChange={(e) => set({ total_goal: +e.target.value })}
+                        />
+                      </label>
+                      {cfg.goals.map((v, i) => (
+                        <label key={i}>
+                          {titles[i + 1]}
+                          <input
+                            required
+                            type="number"
+                            min="1"
+                            max="1440"
+                            value={v || ""}
+                            onChange={(e) =>
+                              set({
+                                goals: cfg.goals.map((x, j) =>
+                                  j === i ? +e.target.value : x,
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <small>สีเหลืองเมื่อเกินเป้าไม่เกิน 20% สีแดงเมื่อเกินกว่านั้น</small>
+                  </article>
+                  <article>
+                    <h2>ตารางทำงาน · เวลาไทย</h2>
+                    {["refresh", "send"].map((k, i) => (
+                      <div className="row" key={k}>
+                        <b>{i ? "ส่งข้อมูลเมื่อวาน" : "ดึงข้อมูลวันนี้"}</b>
+                        <select
+                          value={cfg[k].minutes ? "interval" : "time"}
                           onChange={(e) =>
                             set({
                               [k]: {
                                 ...cfg[k],
-                                minutes: e.target.value
-                                  ? +e.target.value
-                                  : null,
+                                minutes: e.target.value === "time" ? 0 : 15,
                               },
                             })
                           }
-                        />
-                      ) : (
+                        >
+                          <option value="interval">ทุกระยะ (นาที)</option>
+                          <option value="time">ทุกวันเวลา</option>
+                        </select>
+                        {cfg[k].minutes !== 0 ? (
+                          <input
+                            type="number"
+                            required
+                            min={1}
+                            max={1440}
+                            value={cfg[k].minutes || ""}
+                            onChange={(e) =>
+                              set({
+                                [k]: {
+                                  ...cfg[k],
+                                  minutes: e.target.value
+                                    ? +e.target.value
+                                    : null,
+                                },
+                              })
+                            }
+                          />
+                        ) : (
+                          <input
+                            required
+                            type="time"
+                            value={cfg[k].at}
+                            onChange={(e) =>
+                              set({ [k]: { ...cfg[k], at: e.target.value } })
+                            }
+                          />
+                        )}
+                      </div>
+                    ))}
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={cfg.auto}
+                        onChange={(e) => set({ auto: e.target.checked })}
+                      />{" "}
+                      ส่งอัตโนมัติ (ส่งยอดเมื่อวานตามเวลาที่ตั้งไว้โดยไม่ต้องกดอนุมัติรายวัน)
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={!d.live}
+                        checked={cfg.test}
+                        onChange={(e) => {
+                          if (
+                            e.target.checked ||
+                            confirm("เปิดการส่งข้อมูลจริงไปจังหวัด?")
+                          )
+                            set({ test: e.target.checked });
+                        }}
+                      />{" "}
+                      โหมดทดสอบ {d.live ? "" : "(ล็อกการส่งจริง)"}
+                    </label>
+                  </article>
+                  <button className="primary">บันทึกการตั้งค่า</button>
+                </form>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const body = Object.fromEntries(
+                      new FormData(e.currentTarget),
+                    );
+                    run(async () => {
+                      await api("password", body);
+                      location.replace("/login?changed");
+                    });
+                  }}
+                >
+                  <article>
+                    <h2>เปลี่ยนรหัสผ่านผู้ดูแลระบบ</h2>
+                    <small>
+                      ใช้รหัสใหม่ 12–256 ตัวอักษร เมื่อเปลี่ยนแล้วทุกเครื่องต้องเข้าสู่ระบบใหม่
+                    </small>
+                    <div className="row">
+                      <label>
+                        รหัสผ่านปัจจุบัน
                         <input
+                          type="password"
                           required
-                          type="time"
-                          value={cfg[k].at}
-                          onChange={(e) =>
-                            set({ [k]: { ...cfg[k], at: e.target.value } })
-                          }
+                          name="current"
+                          autoComplete="current-password"
                         />
-                      )}
+                      </label>
+                      <label>
+                        รหัสผ่านใหม่
+                        <input
+                          type="password"
+                          required
+                          name="new"
+                          autoComplete="new-password"
+                          minLength={12}
+                          maxLength={256}
+                        />
+                      </label>
+                      <label>
+                        ยืนยันรหัสผ่านใหม่
+                        <input
+                          type="password"
+                          required
+                          name="confirm"
+                          autoComplete="new-password"
+                          minLength={12}
+                          maxLength={256}
+                        />
+                      </label>
                     </div>
-                  ))}
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={cfg.auto}
-                      onChange={(e) => set({ auto: e.target.checked })}
-                    />{" "}
-                    ส่งอัตโนมัติ (ส่งยอดเมื่อวานตามเวลาที่ตั้งไว้โดยไม่ต้องกดอนุมัติรายวัน)
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      disabled={!d.live}
-                      checked={cfg.test}
-                      onChange={(e) => {
-                        if (
-                          e.target.checked ||
-                          confirm("เปิดการส่งข้อมูลจริงไปจังหวัด?")
-                        )
-                          set({ test: e.target.checked });
-                      }}
-                    />{" "}
-                    โหมดทดสอบ {d.live ? "" : "(ล็อกการส่งจริง)"}
-                  </label>
-                </article>
-                <button className="primary">บันทึกการตั้งค่า</button>
-              </form>
+                    <button className="primary">เปลี่ยนรหัสผ่าน</button>
+                  </article>
+                </form>
+              </>
             ) : (
               <>
                 {path.endsWith("submissions") ? (
@@ -948,6 +1065,32 @@ function Admin() {
                       />
                       <button className="primary" onClick={() => run(preview)}>
                         ดึงข้อมูลและตรวจสอบ
+                      </button>
+                      <button
+                        disabled={
+                          !p ||
+                          !!p.previous.length ||
+                          !!Object.keys(p.issues).length
+                        }
+                        className="primary"
+                        onClick={() =>
+                          run(async () => {
+                            if (
+                              !p.test &&
+                              !confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?")
+                            )
+                              return;
+                            const result = await api(
+                              "send?day=" + day + "&token=" + p.token,
+                              {},
+                            );
+                            M(status[result]);
+                            P(null);
+                            await load();
+                          })
+                        }
+                      >
+                        {(p?.test ?? cfg.test) ? "จำลองการส่ง" : "ยืนยันส่งจริง"}
                       </button>
                     </div>
                     {p && (
@@ -1062,31 +1205,6 @@ function Admin() {
                           <pre>{JSON.stringify(p.rows, null, 2)}</pre>
                         </details>
                         <p>ผลตรวจสอบมีอายุ 15 นาที</p>
-                        <button
-                          disabled={
-                            !!p.previous.length ||
-                            !!Object.keys(p.issues).length
-                          }
-                          className="primary"
-                          onClick={() =>
-                            run(async () => {
-                              if (
-                                !p.test &&
-                                !confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?")
-                              )
-                                return;
-                              const result = await api(
-                                "send?day=" + day + "&token=" + p.token,
-                                {},
-                              );
-                              M(status[result]);
-                              P(null);
-                              await load();
-                            })
-                          }
-                        >
-                          {p.test ? "จำลองการส่ง" : "ยืนยันส่งจริง"}
-                        </button>
                       </>
                     )}
                   </article>

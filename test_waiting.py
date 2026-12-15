@@ -114,7 +114,10 @@ def test_preview(client):
         assert client.post("/api/rebuild" + q, headers=headers).status_code == 409
     with patch.object(m, "source", side_effect=TimeoutError):
         assert not m.calculate(day, m.config())
-        assert m.get(m.daily, day)["stats"] == result["days"][0]["stats"]
+        assert (
+            client.get("/api/dashboard" + q).json()["days"][0]["stats"]
+            == result["days"][0]["stats"]
+        )
         assert m.preview(day, m.config())["issues"]
     assert m.calculate(day, m.config())
     client.post("/api/logout", headers=headers)
@@ -260,3 +263,91 @@ def test_scheduled_yesterday_once(client):
         m.tick()
         m.tick()
         post.assert_called_once_with(t.date() - timedelta(days=1), s)
+
+
+def test_elapsed_time_includes_idle_periods():
+    row = dict(
+        dept="01",
+        registered=datetime.combine(day, datetime.min.time()).replace(
+            hour=5, minute=30
+        ),
+        appointed=1,
+        investigated=0,
+        admitted=0,
+        delivery=0,
+        screen=None,
+        doctor=None,
+        drug=None,
+    )
+    data = aggregate(
+        day,
+        Settings(),
+        [dict(row, elapsed_sec=v) for v in (270 * 60, 7200, 7201, -1, None)],
+        {"01": 5},
+    )
+    a = m.public_stat(data["stats"][0], 120)
+    assert (a["elapsed_n"], a["elapsed_pass"], a["elapsed_sum"]) == (3, 1, 30601)
+    assert m.public_stat(data["stats"][0], 270)["elapsed_pass"] == 3
+    assert len(payload(day, Settings(), data)[0]) == 9
+    assert m.public_stat({}, 120)["elapsed_n"] == 0
+
+
+def test_password_rotation(client):
+    old = m.password
+    new = "new-password-for-testing"
+
+    def login(p):
+        return client.post("/api/login", json={"password": p}, headers=headers)
+
+    def change(p, n, c):
+        return client.post(
+            "/api/password",
+            json={"current": p, "new": n, "confirm": c},
+            headers=headers,
+        )
+
+    client.cookies.clear()
+    assert change(old, new, new).status_code == 401
+    assert login(old).is_success
+    assert change("wrong", new, new).status_code == 403
+    assert change(old, new, "wrong").status_code == 422
+    assert change(old, "tiny", "tiny").status_code == 422
+    assert change(old, new, new).is_success and not m.sessions
+    m.db.dispose()
+    assert login(old).status_code == 401
+    assert login(new).is_success
+    assert new not in str(m.get(m.settings, "admin_password"))
+    assert new not in str(m.history())
+    with m.db.begin() as c:
+        c.execute(m.settings.delete().where(m.settings.c.key == "admin_password"))
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ('200 {"ok":true,"saved":72,"rejected":[]}', True),
+        ('200 {"ok":true,"saved":71,"rejected":[]}', False),
+        ('200 {"ok":true,"saved":72,"rejected":[{}]}', False),
+        ('200 {"ok":false,"saved":72,"rejected":[]}', False),
+        ('200 {"ok":true}', False),
+        ('500 {"ok":true,"saved":72,"rejected":[]}', False),
+        ("ReadTimeout", False),
+        ("200 <!doctype html>", False),
+    ],
+)
+def test_receipts(reply, expected):
+    assert m.confirmed_receipt(reply, 72) is expected
+
+
+def test_repair_without_post(client):
+    d = today() - timedelta(days=12)
+    receipt = '200 {"ok":true,"saved":72,"rejected":[]}'
+    idx = m.log("send", "unknown", d, rows=[{}] * 72, response=receipt)
+    partial = m.log("send", "unknown", d, rows=[{}] * 73, response=receipt)
+    with patch.object(m.httpx, "post") as post:
+        m.repair_receipts()
+        m.repair_receipts()
+        post.assert_not_called()
+    fixed = m.history(m.logs.c.id == idx)[0]
+    assert fixed["status"] == "ok" and fixed["data"]["response"] == receipt
+    assert m.history(m.logs.c.id == partial)[0]["status"] == "unknown"
