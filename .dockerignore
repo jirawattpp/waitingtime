@@ -1,6 +1,8 @@
 *
 !main.py
 !engine.py
+!flow.py
+!flow.tsx
 !sql/
 !sql/xe4.sql
 !requirements.txt

@@ -42,6 +42,32 @@ try {
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(addr + "/flow");
+  await page.getByText(/ทั้งหมด 459 ครั้ง/).waitFor();
+  await page.screenshot({ path: "dist/flow-check.png" });
+  await page.getByRole("button", { name: "ฉุกเฉิน", exact: true }).click();
+  await page.getByText(/วันนี้ · ฉุกเฉิน/).waitFor();
+  await page.getByText("จัดผัง", { exact: true }).click();
+  const reg = page.locator('g[aria-label="เวชระเบียน"]');
+  const start = await reg.getAttribute("transform"),
+    box = await reg.boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 20, box.y + 80, { steps: 5 });
+  await page.mouse.up();
+  const moved = await reg.getAttribute("transform");
+  assert.notEqual(start, moved);
+  await page.getByText("บันทึกผัง").click();
+  await page.reload();
+  await reg.waitFor();
+  assert.equal(await reg.getAttribute("transform"), moved);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto(addr);
   await page.getByText("ข้อมูลจำลอง").waitFor();
   await page.getByText("เวลารวมเฉลี่ยตั้งแต่ลงทะเบียน").waitFor();

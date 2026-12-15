@@ -361,3 +361,26 @@ pre {
 .sqlEditor summary {cursor:pointer;color:#066e73}
 .sqlEditor pre {white-space:pre-wrap;overflow-wrap:anywhere}
 .sqlEditor select {max-width:100%}
+
+.flowPage {color:#273a50; min-height:100vh; background:#f4f6fa}
+.flowPage header {background:#205f89}
+.flowPage header section,.flowPage main {width:96%;max-width:1800px}
+.flowPage header section {min-height:72px}
+.flowPage header a:first-child {padding:5px 10px;border:1px solid #ffffff66;border-radius:6px}
+.flowPage header small {color:#daf2ff}
+.flowPage article {padding:16px 22px;border:0;border-radius:14px;margin:12px 0;box-shadow:0 2px 12px #2b476609}
+.flowTools .row {margin:0;gap:8px}
+.flowTools .row+.row {margin-top:12px;color:#52647a;font-size:14px;gap:14px}
+.flowTools span {display:flex;align-items:center;gap:5px}
+.flowTools i {width:10px;height:10px;border-radius:50%;background:#198650}
+.flowTools b {font-size:17px;color:#233e5b}
+.flowTools button {min-height:38px;padding:6px 13px;font-size:15px;border-color:#dbe3eb}
+.flowTools [aria-pressed=true],.flowTools .primary {background:#1e6392;color:white;border-color:#1e6392}
+.flowPage .flowChart {overflow:auto;padding:0}
+.flowChart svg {display:block;user-select:none}
+.flowChart g[role=button]:hover rect {stroke-width:3px}
+.flowChart .route {stroke-dasharray:7 6;animation:traffic 1.8s linear infinite}
+.flowPage main>p {font-size:14px;color:#536781}
+@keyframes traffic {to {stroke-dashoffset:-26}}
+@media(prefers-reduced-motion:reduce){.flowChart .route {animation:none}}
+@media(max-width:760px){.flowPage .space {display:none}.flowPage article{padding:12px}.flowPage .brand{font-size:16px}.flowPage header section{gap:8px}}

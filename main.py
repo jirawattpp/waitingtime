@@ -1,4 +1,5 @@
 import base64
+from flow import snapshot
 from cryptography.fernet import Fernet
 from pymysql import MySQLError
 import hashlib
@@ -383,6 +384,20 @@ def tick():
         put(settings, "clock", clock)
 
 
+def refresh_flow():
+    day = today()
+    s = config()
+    if not DEMO and not s.departments:
+        return
+    try:
+        result = snapshot(day, s, None if DEMO else connection())
+        put(settings, "flow", dict(day=str(day), failed=False, **result))
+    except Exception as exc:
+        old = get(settings, "flow", {})
+        put(settings, "flow", {**old, "failed": True})
+        log("flow", "failed", day, error=type(exc).__name__)
+
+
 scheduler = BackgroundScheduler(timezone=TZ)
 
 
@@ -400,7 +415,17 @@ async def lifespan(app):
     if DEMO and not get(daily, today()):
         for d in days(today() - timedelta(days=29), today()):
             calculate(d, config())
+    if DEMO:
+        refresh_flow()
     if env("NO_TIMER") != "1":
+        scheduler.add_job(
+            refresh_flow,
+            "interval",
+            minutes=5,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=now(),
+        )
         scheduler.add_job(
             tick,
             "interval",
@@ -532,6 +557,14 @@ def public_stat(row, goal):
     public["elapsed_n"] = sum(bins.values())
     public["elapsed_pass"] = sum(v for k, v in bins.items() if int(k) <= goal)
     return public
+
+
+@app.get("/api/flow")
+def flow_data():
+    cached = get(settings, "flow", {})
+    if cached.get("day") != str(today()):
+        cached = {"failed": cached.get("failed", False)}
+    return dict(hospital=config().hospital, demo=DEMO, **cached)
 
 
 @app.get("/api/dashboard")
@@ -876,6 +909,7 @@ def health():
 
 
 @app.get("/")
+@app.get("/flow")
 @app.get("/login")
 @app.get("/admin")
 @app.get("/admin/{page:path}")

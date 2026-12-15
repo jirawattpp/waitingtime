@@ -445,3 +445,48 @@ def test_sql_editor(client, monkeypatch):
     url = f"/api/sql?day={day}&base={newer['base']}"
     assert send(parts, send(parts).json()["token"]).is_success
     assert m.config()._parts is None
+
+
+def test_workflow_counts():
+    from collections import Counter
+    from flow import summarize
+
+    rows = [
+        Counter(registered=1, lab=1),
+        Counter(doctor_start=1, xray=1),
+        Counter(er=1, admitted=1),
+        Counter(er=1, referred=1),
+        Counter(queued=1, receipt=1, home=1),
+        Counter(queued=1, dispensed=1),
+    ]
+    groups = summarize(rows, [])["groups"]
+    all_nodes = groups["all"]["nodes"]
+    assert groups["all"]["total"] == 6
+    assert groups["er"]["total"] == 2
+    assert groups["outpatient"]["total"] == 4
+    assert groups["admit"]["total"] == groups["refer"]["total"] == 1
+    assert all_nodes["screening"]["wait"] == all_nodes["doctor"]["active"] == 1
+    assert all_nodes["pharmacy"]["wait"] == all_nodes["home"]["record"] == 1
+    for g in groups.values():
+        assert (
+            sum(
+                sum(v.values())
+                for k, v in g["nodes"].items()
+                if k not in ("lab", "xray")
+            )
+            == g["total"]
+        )
+
+
+def test_workflow_cache(client, monkeypatch):
+    assert client.get("/flow").status_code == 200
+    m.refresh_flow()
+    with patch.object(m, "snapshot", side_effect=OSError("offline")) as stub:
+        old = client.get("/api/flow").json()
+        assert old["groups"]["all"]["total"] == 459
+        assert stub.call_count == 0
+        m.refresh_flow()
+        result = client.get("/api/flow").json()
+        assert result["failed"] and result["groups"] == old["groups"]
+        monkeypatch.setattr(m, "today", lambda: day)
+        assert "groups" not in client.get("/api/flow").json()

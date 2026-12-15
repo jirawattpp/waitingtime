@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Flow } from "./flow";
 import { createRoot } from "react-dom/client";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
@@ -71,6 +72,7 @@ function Header({ hospital = "โรงพยาบาลวังทอง", de
         <span className="space" />
         {path === "/" ? (
           <>
+            <a href="/flow">ผังผู้ป่วย</a>
             <button
               title="เต็มหน้าจอ"
               onClick={() =>
@@ -1485,5 +1487,13 @@ function Admin() {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  path === "/" ? <Dashboard /> : path === "/login" ? <Login /> : <Admin />,
+  path === "/" ? (
+    <Dashboard />
+  ) : path === "/flow" ? (
+    <Flow />
+  ) : path === "/login" ? (
+    <Login />
+  ) : (
+    <Admin />
+  ),
 );
