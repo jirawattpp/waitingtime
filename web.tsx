@@ -123,7 +123,9 @@ function Login() {
             await api("login", {
               password: new FormData(e.currentTarget).get("password"),
             });
-            location.replace("/admin");
+            location.replace(
+              location.search === "?flow" ? "/admin/flow" : "/admin",
+            );
           } catch (e) {
             E(e.message);
           }
@@ -912,6 +914,7 @@ function Admin() {
             ["/submissions", "ส่งข้อมูล สสจ."],
             ["/database", "ฐานข้อมูล HOSxP"],
             ["/sql", "แก้ไข SQL"],
+            ["/flow", "จับคู่แผนก"],
             ["/settings", "ตั้งค่าระบบ"],
           ].map(([link, title]) => (
             <a
@@ -1495,7 +1498,7 @@ function Admin() {
 createRoot(document.getElementById("root")!).render(
   path === "/" ? (
     <Dashboard />
-  ) : path === "/flow" ? (
+  ) : path === "/flow" || path === "/admin/flow" ? (
     <Flow />
   ) : path === "/login" ? (
     <Login />

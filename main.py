@@ -1,5 +1,5 @@
 import base64
-from flow import snapshot
+from flow import snapshot, Diagram, mapped
 from cryptography.fernet import Fernet
 from pymysql import MySQLError
 import hashlib
@@ -564,7 +564,46 @@ def flow_data():
     cached = get(settings, "flow", {})
     if cached.get("day") != str(today()):
         cached = {"failed": cached.get("failed", False)}
-    return dict(hospital=config().hospital, demo=DEMO, **cached)
+    diagram = get(settings, "diagram", {})
+    cached.pop("rooms", None)
+    locations = cached.pop("locations", None)
+    if diagram.get("enabled"):
+        if locations is not None:
+            cached.update(mapped(locations, diagram))
+        else:
+            cached.pop("groups", None)
+    return dict(
+        hospital=config().hospital,
+        demo=DEMO,
+        diagram={k: v for k, v in diagram.items() if k != "pairs"},
+        **cached,
+    )
+
+
+@app.get("/api/diagram", dependencies=auth)
+def diagram_editor():
+    saved = get(settings, "diagram", {"pairs": {"999": "home"}})
+    cached = get(settings, "flow", {})
+    rooms = {d.source: d.room or d.name for d in config().departments}
+    rooms.update(cached.get("rooms", {}))
+    rooms["999"] = "กลับบ้าน"
+    counts = {}
+    if cached.get("day") == str(today()):
+        for code, _, admit, _, n in cached.get("locations", []):
+            if not admit:
+                counts[code] = counts.get(code, 0) + n
+    return dict(diagram=saved, rooms=rooms, counts=counts)
+
+
+@app.post("/api/diagram", dependencies=auth)
+def save_diagram(body: Diagram):
+    with exclusive():
+        if get(settings, "diagram", {}).get("revision", "") != body.revision:
+            raise HTTPException(409, "ผังถูกเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่")
+        body.revision = secrets.token_hex(12)
+        put(settings, "diagram", body.model_dump(mode="json"))
+        log("diagram", "updated", today(), revision=body.revision, enabled=body.enabled)
+    return {"ok": True}
 
 
 @app.get("/api/dashboard")
@@ -915,7 +954,9 @@ def health():
 @app.get("/admin/{page:path}")
 def page(request: Request):
     if request.url.path.startswith("/admin") and not signed(request):
-        return RedirectResponse("/login")
+        return RedirectResponse(
+            "/login?flow" if request.url.path == "/admin/flow" else "/login"
+        )
     return FileResponse(env("WEB_DIR", "dist") + "/index.html")
 
 

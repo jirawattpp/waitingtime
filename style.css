@@ -386,3 +386,8 @@ pre {
 @keyframes traffic {to {stroke-dashoffset:-26}}
 @media(prefers-reduced-motion:reduce){.flowChart .route {animation:none}}
 @media(max-width:760px){.flowPage .space {display:none}.flowPage article{padding:12px}.flowPage .brand{font-size:16px}.flowPage header section{gap:8px}}
+.flowPage .mapButton {color:#175985;border:1px solid #b9d4ea;padding:6px 12px;border-radius:7px;font-size:15px}
+.flowPage #pairs .scroll {max-height:52vh}
+.flowPage #pairs th {position:sticky;top:0;background:#edf4fa}
+.flowPage .flowTools input[type=color]{width:46px;height:38px;padding:3px}
+.flowPage .flowTools select {max-width:100%}

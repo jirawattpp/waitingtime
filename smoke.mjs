@@ -121,6 +121,39 @@ try {
   await page.locator("[type=password]").fill(pwd);
   await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
   await page.getByText("สถานะการทำงาน").waitFor();
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.getByText("จับคู่แผนก", { exact: true }).click();
+  await page.getByPlaceholder("ชื่อกล่องใหม่").fill("ห้องทดสอบ");
+  await page.getByText("เพิ่มกล่อง", { exact: true }).click();
+  await page.getByText("ลากเส้น", { exact: true }).click();
+  const sourceNode = page.locator('g[aria-label="ห้องทดสอบ"]');
+  const destNode = page.locator('g[aria-label="ห้องยา"]');
+  await sourceNode.scrollIntoViewIfNeeded();
+  const src = await sourceNode.boundingBox(),
+    dest = await destNode.boundingBox();
+  await page.mouse.move(src.x + 25, src.y + 25);
+  await page.mouse.down();
+  await page.mouse.move(dest.x + 25, dest.y + 25, { steps: 12 });
+  await page.mouse.up();
+  await page.getByPlaceholder("ชื่อเส้น").fill("รับบัตร");
+  await page
+    .getByLabel("จับคู่ 008", { exact: true })
+    .selectOption({ label: "ห้องทดสอบ" });
+  await page.getByLabel(/ใช้ ovst.cur_dep/).check();
+  await page.getByText("บันทึกผังทุกเครื่อง", { exact: true }).last().click();
+  await page.waitForURL(addr + "/flow");
+  const other = await browser.newPage();
+  other.setDefaultTimeout(6000);
+  await other.goto(addr + "/flow");
+  await other.getByText("รับบัตร", { exact: true }).waitFor();
+  await other
+    .getByText(/ตาม cur_dep/)
+    .first()
+    .waitFor();
+  assert(await other.locator('g[aria-label="ห้องทดสอบ"]').isVisible());
+  await other.close();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(addr + "/admin");
   await page.getByText("แก้ไข SQL", { exact: true }).click();
   await page.getByText("SQL สำหรับ HOSxP XE4").waitFor();
   const sql = page.getByLabel("SQL", { exact: true });

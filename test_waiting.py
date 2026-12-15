@@ -490,3 +490,53 @@ def test_workflow_cache(client, monkeypatch):
         assert result["failed"] and result["groups"] == old["groups"]
         monkeypatch.setattr(m, "today", lambda: day)
         assert "groups" not in client.get("/api/flow").json()
+
+
+def test_diagram_mapping(client):
+    from flow import mapped, NODES
+
+    with TestClient(m.app) as anon:
+        assert anon.get("/api/diagram").status_code == 401
+        assert anon.post("/api/diagram", headers=headers, json={}).status_code == 401
+        assert (
+            anon.get("/admin/flow", follow_redirects=False).headers["location"]
+            == "/login?flow"
+        )
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    item = {
+        "boxes": [{"id": "box_000000000abc", "name": "Clinic", "color": "#123456"}],
+        "positions": [[200, 200]] * (len(NODES) + 1),
+        "edges": [[0, 13, "link", 0]],
+        "pairs": {"999": "home", "062": "box_000000000abc"},
+        "enabled": True,
+    }
+    for bad in (
+        {"pairs": {"999": "er"}},
+        {"edges": [[0, 14, "", 0]]},
+        {"edges": [[2, 2, "", 0]]},
+    ):
+        assert (
+            client.post(
+                "/api/diagram", headers=headers, json={**item, **bad}
+            ).status_code
+            == 422
+        )
+    assert client.post("/api/diagram", headers=headers, json=item).is_success
+    assert client.post("/api/diagram", headers=headers, json=item).status_code == 409
+    public = client.get("/api/flow").json()
+    assert (
+        not ({"locations", "rooms"} & public.keys())
+        and "pairs" not in public["diagram"]
+    )
+    g = mapped(
+        [
+            ["999", 0, 1, 0, 2],
+            ["999", 0, 0, 0, 4],
+            ["062", 1, 0, 0, 3],
+            ["", 0, 0, 0, 5],
+        ],
+        item,
+    )["groups"]["all"]
+    assert g["total"] == 14 and g["unmapped"] == 5
+    assert g["nodes"]["admit"]["record"] == 2 and g["nodes"]["home"]["record"] == 4
+    assert g["nodes"]["box_000000000abc"]["record"] == 3

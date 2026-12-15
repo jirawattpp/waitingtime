@@ -25,7 +25,7 @@ import {
   Users,
 } from "lucide-react";
 
-const stations: [string, string, number, number, string, any, string][] = [
+const builtins: [string, string, number, number, string, any, string][] = [
   [
     "registration",
     "เวชระเบียน",
@@ -143,22 +143,22 @@ const tabs = {
   admit: "Admit",
   refer: "ส่งต่อ",
 };
-const original = stations.map((s) => [s[2], s[3]]);
-const key = "wt-layout-v2";
-function layout() {
+const original = builtins.map((s) => [s[2], s[3]]);
+const admin = location.pathname === "/admin/flow";
+function layout(key: string, fallback: number[][]) {
   try {
     const p = JSON.parse(localStorage.getItem(key) || "null");
     if (
-      p?.length === stations.length &&
+      p?.length === fallback.length &&
       p.every(
         (x) => Array.isArray(x) && x.length === 2 && x.every(Number.isFinite),
       )
     )
       return p;
   } catch {}
-  return original;
+  return fallback;
 }
-const edges: [number, number, string, number?][] = [
+const initialEdges: [number, number, string, number?][] = [
   [0, 1, "ฉุกเฉิน"],
   [0, 2, "ทั่วไป"],
   [1, 8, "เส้นทาง Admit", -114],
@@ -211,10 +211,39 @@ export function Flow() {
     [error, E] = useState(false),
     [filter, F] = useState("all"),
     [zoom, Z] = useState(1),
-    [edit, A] = useState(false),
-    [pos, P] = useState<number[][]>(layout),
+    [edit, A] = useState(admin),
+    [pos, P] = useState<number[][]>(original),
     [detail, T] = useState<number | null>(null),
     [clock, C] = useState(Date.now());
+  const [doc, B] = useState<any>({}),
+    [info, I] = useState<any>(),
+    [wire, W] = useState(false),
+    [preview, V] = useState<any>(),
+    [from, H] = useState<number | null>(null),
+    [edge, J] = useState<number | null>(null),
+    [msg, M] = useState(""),
+    [name, N] = useState(""),
+    [color, K] = useState("#167986"),
+    [search, Q] = useState(""),
+    [only, U] = useState(false),
+    [saving, L] = useState(false);
+  const revision = useRef<string | null>(null);
+  const stations: typeof builtins = [
+    ...builtins,
+    ...(doc.boxes || []).map((b) => [
+      b.id,
+      b.name,
+      700,
+      100,
+      b.color,
+      Activity,
+      "จุดบริการที่เพิ่มโดยแอดมิน",
+    ]),
+  ];
+  const edges: typeof initialEdges = doc.edges || initialEdges;
+  const key = "wt-layout-v2" + (doc.revision || "");
+  const defaults = doc.positions || original;
+  const pairs = doc.pairs || { "999": "home" };
   const drag = useRef<any>(null),
     svg = useRef<SVGSVGElement>(null);
   useEffect(() => {
@@ -224,7 +253,30 @@ export function Flow() {
         const r = await fetch("/api/flow");
         if (!r.ok) throw Error();
         const x = await r.json();
+        let d = x.diagram;
+        if (admin) {
+          const res = await fetch("/api/diagram");
+          if (res.status === 401) {
+            location.replace("/login?flow");
+            return;
+          }
+          if (!res.ok) throw Error();
+          const info = await res.json();
+          if (!active) return;
+          I(info);
+          d = info.diagram;
+        }
         if (active) {
+          if (
+            revision.current === null ||
+            (!admin && revision.current !== (d.revision || ""))
+          ) {
+            revision.current = d.revision || "";
+            const base = d.positions || original;
+            B(d);
+            P(admin ? base : layout("wt-layout-v2" + revision.current, base));
+            T(null);
+          }
           D(x);
           E(false);
         }
@@ -242,6 +294,119 @@ export function Flow() {
       clearInterval(t);
     };
   }, []);
+  function link(a: number, b: number) {
+    V(null);
+    H(null);
+    if (a === b) return;
+    const found = edges.findIndex((e) => e[0] === a && e[1] === b);
+    if (found >= 0) {
+      J(found);
+      M("มีเส้นนี้แล้ว แก้ไขหรือลบเส้นได้");
+      return;
+    }
+    if (edges.length >= 120) {
+      M("จำนวนเส้นเต็มแล้ว");
+      return;
+    }
+    J(edges.length);
+    M("เชื่อมแล้ว ตั้งชื่อเส้นหรือกดบันทึกผังได้เลย");
+    B({
+      ...doc,
+      edges: [
+        ...edges,
+        [a, b, "", edges.some((e) => e[0] === b && e[1] === a) ? -95 : 0],
+      ],
+    });
+  }
+  function add() {
+    if (!name.trim() || stations.length >= 38) return;
+    const id =
+      "box_" +
+      Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) =>
+        n.toString(16).padStart(2, "0"),
+      ).join("");
+    const free = Array.from({ length: 40 }, (_, i) => [
+      80 + (i % 8) * 175,
+      102 + Math.floor(i / 8) * 112,
+    ]).find(([x, y]) =>
+      pos.every(([a, b]) => Math.abs(a - x) > 139 || Math.abs(b - y) > 99),
+    );
+    P([...pos, free || [700, 100]]);
+    B({
+      ...doc,
+      boxes: [...(doc.boxes || []), { id, name: name.trim(), color }],
+    });
+    N("");
+    W(false);
+    H(null);
+    T(stations.length);
+    J(null);
+    M("เพิ่มกล่องแล้ว ลากเพื่อจัดตำแหน่ง");
+  }
+  function removeBox(i: number) {
+    if (i < builtins.length || !confirm("ลบกล่อง เส้น และการจับคู่ของกล่องนี้?"))
+      return;
+    const shift = (x) => (x > i ? x - 1 : x);
+    B({
+      ...doc,
+      boxes: doc.boxes.filter((_, j) => j + builtins.length !== i),
+      pairs: Object.fromEntries(
+        Object.entries(pairs).filter(([k, v]) => v !== stations[i][0]),
+      ),
+      edges: edges
+        .filter(([a, b]) => a !== i && b !== i)
+        .map(([a, b, l, c]) => [shift(a), shift(b), l, c]),
+    });
+    P(pos.filter((_, j) => j !== i));
+    T(null);
+    J(null);
+    H(null);
+  }
+  async function save() {
+    L(true);
+    try {
+      const r = await fetch("/api/diagram", {
+        method: "POST",
+        headers: { "X-WT": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...doc,
+          positions: pos,
+          edges: edges.map(([a, b, l, c]) => [a, b, l, c || 0]),
+          pairs,
+          enabled: !!doc.enabled,
+        }),
+      });
+      if (!r.ok) {
+        M((await r.json()).detail || "บันทึกไม่สำเร็จ ตรวจสอบการเข้าสู่ระบบ");
+        return;
+      }
+      location.assign("/flow");
+    } catch {
+      M("บันทึกไม่สำเร็จ ตรวจการเชื่อมต่อ");
+    } finally {
+      L(false);
+    }
+  }
+  const codes = Array.from(
+    new Set([
+      ...Object.keys(info?.rooms || {}),
+      ...Object.keys(info?.counts || {}),
+      ...Object.keys(pairs),
+    ]),
+  ).sort(
+    (a, b) =>
+      (info?.counts[b] || 0) - (info?.counts[a] || 0) || a.localeCompare(b),
+  );
+  const mapped = !!data?.diagram?.enabled;
+  function description(i) {
+    const id = stations[i][0];
+    if (!mapped) return stations[i][6];
+    return id === "admit"
+      ? "มี AN หรือจับคู่กับ Admit"
+      : id === "home"
+        ? "กลับบ้าน (999) หรือรหัสที่จับคู่กับสิ้นสุด"
+        : "ตำแหน่งตาม ovst.cur_dep ที่จับคู่ไว้ ไม่แยกรอกับกำลังรับบริการ";
+  }
   const g = data?.groups?.[filter],
     missing = data?.missing || [];
   const point = (e) =>
@@ -268,11 +433,13 @@ export function Flow() {
           : v,
       ),
     );
+  if (admin && !info)
+    return <main>{error ? "โหลดผังไม่สำเร็จ" : "กำลังโหลดผัง…"}</main>;
   return (
     <div className="flowPage">
       <header>
         <section>
-          <a href="/">
+          <a href={admin ? "/flow" : "/"}>
             <ArrowLeft size={17} />
             ย้อนกลับ
           </a>
@@ -302,15 +469,44 @@ export function Flow() {
               </button>
             ))}
             <span className="space" />
-            {edit ? (
+            {admin ? (
               <>
-                <button onClick={() => P(original)}>
+                <button
+                  aria-pressed={!wire}
+                  onClick={() => {
+                    W(false);
+                    H(null);
+                    M("");
+                  }}
+                >
+                  ย้ายกล่อง
+                </button>
+                <button
+                  aria-pressed={wire}
+                  onClick={() => {
+                    W(true);
+                    H(null);
+                    J(null);
+                    T(null);
+                    M("");
+                  }}
+                >
+                  ลากเส้น
+                </button>
+                <button onClick={() => location.assign("/flow")}>ยกเลิก</button>
+                <button className="primary" disabled={saving} onClick={save}>
+                  บันทึกผังทุกเครื่อง
+                </button>
+              </>
+            ) : edit ? (
+              <>
+                <button onClick={() => P(defaults)}>
                   <RotateCcw size={15} />
                   คืนตำแหน่ง
                 </button>
                 <button
                   onClick={() => {
-                    P(layout());
+                    P(layout(key, defaults));
                     A(false);
                   }}
                 >
@@ -333,6 +529,9 @@ export function Flow() {
               </>
             ) : (
               <>
+                <a className="mapButton" href="/admin/flow">
+                  จับคู่แผนก
+                </a>
                 <button
                   className="primary"
                   onClick={() => {
@@ -380,31 +579,109 @@ export function Flow() {
               · ดึงทุก 5 นาที
             </span>
             <span className="space" />
-            <span>
-              <Hourglass color="#ad6907" size={15} />
-              คาดว่ารอ
-            </span>
-            <span>
-              <i />
-              กำลังบริการโดยประมาณ
-            </span>
-            <span>
-              <ArrowRight size={15} color="#216392" />
-              บันทึกแล้ว
-            </span>
+            {mapped ? (
+              <span>ตาม cur_dep · ยังไม่จับคู่ {g?.unmapped ?? "—"} ครั้ง</span>
+            ) : (
+              <>
+                <span>
+                  <Hourglass color="#ad6907" size={15} />
+                  คาดว่ารอ
+                </span>
+                <span>
+                  <i />
+                  กำลังบริการโดยประมาณ
+                </span>
+                <span>
+                  <ArrowRight size={15} color="#216392" />
+                  บันทึกแล้ว
+                </span>
+              </>
+            )}
           </div>
           {(error || stale || data?.failed || !g || edit) && (
             <p className="notice">
-              {edit
-                ? "ลากกล่องหรือใช้ปุ่มลูกศร แล้วบันทึกในเบราว์เซอร์นี้"
-                : error || stale || data?.failed
-                  ? "ข้อมูลอาจค้าง · ตรวจสอบการเชื่อมต่อและเวลาอัปเดต"
-                  : data
-                    ? "รอข้อมูลวันนี้จาก HOSxP"
-                    : "กำลังโหลดผัง…"}
+              {admin
+                ? wire
+                  ? "ลากจากกล่องต้นทางไปปล่อยบนกล่องปลายทาง หรือคลิกทีละกล่อง · คลิกเส้นเพื่อแก้ไข"
+                  : "ลากกล่องเพื่อจัดตำแหน่ง · เลือกลากเส้นเพื่อเชื่อมกล่อง · ตัวเลขอิงผังที่บันทึกล่าสุด"
+                : edit
+                  ? "ลากกล่องหรือใช้ปุ่มลูกศร แล้วบันทึกในเบราว์เซอร์นี้"
+                  : error || stale || data?.failed
+                    ? "ข้อมูลอาจค้าง · ตรวจสอบการเชื่อมต่อและเวลาอัปเดต"
+                    : data
+                      ? "รอข้อมูลวันนี้จาก HOSxP"
+                      : "กำลังโหลดผัง…"}
             </p>
           )}
         </article>
+        {admin && (
+          <article className="flowTools">
+            <div className="row">
+              <input
+                placeholder="ชื่อกล่องใหม่"
+                value={name}
+                maxLength={16}
+                onChange={(e) => N(e.target.value)}
+              />
+              <input
+                type="color"
+                aria-label="สีกล่อง"
+                value={color}
+                onChange={(e) => K(e.target.value)}
+              />
+              <button
+                onClick={add}
+                disabled={!name.trim() || stations.length >= 38}
+              >
+                เพิ่มกล่อง
+              </button>
+              <select
+                aria-label="เลือกเส้น"
+                value={edge ?? ""}
+                onChange={(e) =>
+                  J(e.target.value === "" ? null : Number(e.target.value))
+                }
+              >
+                <option value="">เลือกเส้นเพื่อแก้ไข ({edges.length})</option>
+                {edges.map(([a, b], i) => (
+                  <option key={i} value={i}>
+                    {stations[a][1]} → {stations[b][1]}
+                  </option>
+                ))}
+              </select>
+              {edge !== null && edges[edge] && (
+                <>
+                  <input
+                    placeholder="ชื่อเส้น"
+                    value={edges[edge][2]}
+                    maxLength={24}
+                    onChange={(e) =>
+                      B({
+                        ...doc,
+                        edges: edges.map((v, i) =>
+                          i === edge ? [v[0], v[1], e.target.value, v[3]] : v,
+                        ),
+                      })
+                    }
+                  />
+                  <button
+                    onClick={() => {
+                      B({ ...doc, edges: edges.filter((_, j) => j !== edge) });
+                      J(null);
+                      M("ลบเส้นแล้ว");
+                    }}
+                  >
+                    ลบเส้น
+                  </button>
+                </>
+              )}
+              <a className="mapButton" href="#pairs">
+                จับคู่แผนก ↓
+              </a>
+            </div>
+            {msg && <p role="status">{msg}</p>}
+          </article>
+        )}
         <article className="flowChart">
           <svg
             viewBox="0 0 1404 620"
@@ -415,11 +692,35 @@ export function Flow() {
               const z = drag.current;
               if (z) {
                 const p = point(e);
+                if (z.wire) {
+                  V([z.i, p.x, p.y]);
+                  return;
+                }
                 move(z.i, p.x - z.x, p.y - z.y);
               }
             }}
-            onPointerUp={() => (drag.current = null)}
-            onPointerCancel={() => (drag.current = null)}
+            onPointerUp={(e) => {
+              const z = drag.current;
+              drag.current = null;
+              V(null);
+              if (!z?.wire) return;
+              const el = document
+                .elementFromPoint(e.clientX, e.clientY)
+                ?.closest("[data-station]");
+              if (!el) {
+                H(null);
+                return;
+              }
+              const target = Number(el.getAttribute("data-station"));
+              if (target !== z.i) link(z.i, target);
+              else if (from !== null && from !== target) link(from, target);
+              else H(from === target ? null : target);
+            }}
+            onPointerCancel={() => {
+              drag.current = null;
+              V(null);
+              H(null);
+            }}
           >
             <defs>
               {stations.map(([id, , , , color]) => (
@@ -437,26 +738,6 @@ export function Flow() {
                 </marker>
               ))}
             </defs>
-            {[
-              "ลงทะเบียน",
-              "คัดกรอง",
-              "ซักประวัติ",
-              "ตรวจรักษา",
-              "ชำระเงิน",
-              "รับยา",
-              "สิ้นสุด",
-            ].map((v, i) => (
-              <text
-                key={v}
-                x={90 + i * 204}
-                y="32"
-                textAnchor="middle"
-                fontWeight="600"
-                fill="#44566b"
-              >
-                {i + 1}. {v}
-              </text>
-            ))}
             {edges.map(([a, b, label, bend], i) => {
               const { d, x, y } = line(pos[a], pos[b], bend || 0),
                 color = stations[a][4],
@@ -464,8 +745,26 @@ export function Flow() {
               return (
                 <g
                   key={i}
+                  onClick={() => {
+                    if (admin) {
+                      J(i);
+                      H(null);
+                      T(null);
+                      M("");
+                    }
+                  }}
+                  style={{ cursor: admin ? "pointer" : "default" }}
                   className={disabled(a) || disabled(b) ? "flowMuted" : ""}
                 >
+                  {admin && (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={i === edge ? "#96d3f2" : "transparent"}
+                      strokeWidth="15"
+                      opacity=".65"
+                    />
+                  )}
                   <path
                     className="route"
                     d={d}
@@ -475,42 +774,68 @@ export function Flow() {
                     opacity=".76"
                     markerEnd={"url(#arr" + stations[a][0] + ")"}
                   />
-                  <rect
-                    x={x - w / 2}
-                    y={
-                      y -
-                      11 -
-                      (Math.abs(pos[a][1] - pos[b][1]) < 60 && !bend ? 17 : 0)
-                    }
-                    width={w}
-                    height="21"
-                    rx="4"
-                    fill="white"
-                    stroke={color}
-                    strokeOpacity=".5"
-                  />
-                  <text
-                    x={x}
-                    y={
-                      y +
-                      4 -
-                      (Math.abs(pos[a][1] - pos[b][1]) < 60 && !bend ? 17 : 0)
-                    }
-                    textAnchor="middle"
-                    fontSize="12"
-                    fill={color}
-                  >
-                    {label}
-                  </text>
+                  {label && (
+                    <>
+                      <rect
+                        x={x - w / 2}
+                        y={
+                          y -
+                          11 -
+                          (Math.abs(pos[a][1] - pos[b][1]) < 60 && !bend
+                            ? 17
+                            : 0)
+                        }
+                        width={w}
+                        height="21"
+                        rx="4"
+                        fill="white"
+                        stroke={color}
+                        strokeOpacity=".5"
+                      />
+                      <text
+                        x={x}
+                        y={
+                          y +
+                          4 -
+                          (Math.abs(pos[a][1] - pos[b][1]) < 60 && !bend
+                            ? 17
+                            : 0)
+                        }
+                        textAnchor="middle"
+                        fontSize="12"
+                        fill={color}
+                      >
+                        {label}
+                      </text>
+                    </>
+                  )}
                 </g>
               );
             })}
+            {preview && (
+              <path
+                pointerEvents="none"
+                stroke="#1472b1"
+                strokeWidth="4"
+                fill="none"
+                strokeDasharray="7 4"
+                d={
+                  "M" +
+                  pos[preview[0]].join(" ") +
+                  " L" +
+                  preview[1] +
+                  " " +
+                  preview[2]
+                }
+              />
+            )}
             {stations.map(([id, name, , , color, Icon, desc], i) => {
               const [x, y] = pos[i],
                 n = g?.nodes[id],
                 ok = n && !missing.includes(id);
               return (
                 <g
+                  data-station={i}
                   role="button"
                   tabIndex={disabled(i) ? -1 : 0}
                   aria-disabled={disabled(i)}
@@ -530,7 +855,7 @@ export function Flow() {
                     if (edit) {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       const p = point(e);
-                      drag.current = { i, x: p.x - x, y: p.y - y };
+                      drag.current = { i, wire, x: p.x - x, y: p.y - y };
                     }
                   }}
                   onKeyDown={(e) => {
@@ -554,17 +879,19 @@ export function Flow() {
                     } else if (!disabled(i) && e.key === "Enter") T(i);
                   }}
                   onClick={() =>
-                    !disabled(i) && !edit && T(detail === i ? null : i)
+                    !disabled(i) &&
+                    (!edit || (admin && !wire)) &&
+                    T(detail === i ? null : i)
                   }
                 >
-                  <title>{desc}</title>
+                  <title>{description(i)}</title>
                   <rect
                     width="136"
                     height="96"
                     rx="8"
                     fill="white"
                     stroke={color}
-                    strokeWidth={detail === i ? 4 : 1.6}
+                    strokeWidth={detail === i || from === i ? 5 : 1.6}
                   />
                   <path fill={color} d="M0 30V8Q0 0 8 0H128Q136 0 136 8V30Z" />
                   <Icon x={8} y={6} size={17} color="white" />
@@ -593,9 +920,19 @@ export function Flow() {
                     fill="#64748b"
                     fontSize="13"
                   >
-                    {id === "lab" || id === "xray" ? "ครั้งสะสม" : "ครั้ง"}
+                    {!mapped && (id === "lab" || id === "xray")
+                      ? "ครั้งสะสม"
+                      : "ครั้ง"}
                   </text>
-                  {ok ? (
+                  {ok && mapped ? (
+                    <text x="10" y="84" fill={color} fontSize="12">
+                      {id === "home"
+                        ? "กลับบ้าน"
+                        : id === "admit"
+                          ? "รับไว้รักษา"
+                          : "ตามจุดบริการ"}
+                    </text>
+                  ) : ok ? (
                     <>
                       <Hourglass x="10" y="73" size={13} color="#ad6907" />
                       <text x="26" y="85" fontSize="13">
@@ -624,15 +961,117 @@ export function Flow() {
           <article className="row">
             <Users size={20} />
             <b>{stations[detail][1]}</b>
-            {stations[detail][6]}
+            {description(detail)}
+            {admin && detail >= builtins.length && (
+              <button onClick={() => removeBox(detail)}>ลบกล่อง</button>
+            )}
             <span className="space" />
             <button onClick={() => T(null)}>ปิด</button>
           </article>
         )}
         <p>
-          นับตามเหตุการณ์ที่บันทึกในวันนี้ รวม ER 011 และแผนกที่เลือก · LAB และเอกซเรย์นับสะสม
-          อาจซ้ำกับสถานะหลัก · เส้นแสดงเส้นทางบริการตัวอย่าง กดกล่องเพื่อดูเกณฑ์
+          {mapped ? (
+            "นับ Visit วันนี้จากตำแหน่งที่บันทึกใน cur_dep · AN เข้า Admit ก่อน · 999 กลับบ้าน · รวม ER และแผนกที่เลือก"
+          ) : (
+            <>
+              นับตามเหตุการณ์ที่บันทึกในวันนี้ รวม ER 011 และแผนกที่เลือก · LAB
+              และเอกซเรย์นับสะสม อาจซ้ำกับสถานะหลัก · เส้นแสดงเส้นทางบริการตัวอย่าง
+              กดกล่องเพื่อดูเกณฑ์
+            </>
+          )}
         </p>
+        {admin && (
+          <article id="pairs">
+            <h2>จับคู่แผนกกับกล่องในผัง</h2>
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={!!doc.enabled}
+                onChange={(e) => B({ ...doc, enabled: e.target.checked })}
+              />
+              ใช้ ovst.cur_dep แสดงตำแหน่งแทนการประมาณจากเวลา
+            </label>
+            <p>
+              Visit ที่มี AN เข้า Admit ก่อนเสมอ · 999 กลับบ้าน · ไม่รวม Admit ในตารางนี้
+              · เมื่อเปิดใช้ รหัสที่ยังไม่จับคู่จะแยกยอดไว้ ไม่เดาตำแหน่ง
+            </p>
+            <div className="row">
+              <input
+                placeholder="ค้นหารหัสหรือชื่อแผนก"
+                value={search}
+                onChange={(e) => Q(e.target.value)}
+              />
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={only}
+                  onChange={(e) => U(e.target.checked)}
+                />
+                เฉพาะที่ยังไม่จับคู่
+              </label>
+              <b>
+                ยังไม่จับคู่{" "}
+                {codes.reduce(
+                  (n, k) => n + (pairs[k] ? 0 : info.counts[k] || 0),
+                  0,
+                )}{" "}
+                ครั้ง
+              </b>
+              <button className="primary" onClick={save} disabled={saving}>
+                บันทึกผังทุกเครื่อง
+              </button>
+            </div>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>cur_dep</th>
+                    <th>แผนก</th>
+                    <th>วันนี้ (ครั้ง)</th>
+                    <th>กล่องปลายทาง</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {codes
+                    .filter(
+                      (k) =>
+                        (!only || !pairs[k]) &&
+                        (k + " " + (info.rooms[k] || ""))
+                          .toLowerCase()
+                          .includes(search.trim().toLowerCase()),
+                    )
+                    .map((k) => (
+                      <tr key={k}>
+                        <td>{k || "ว่าง"}</td>
+                        <td>{info.rooms[k] || "ไม่พบในทะเบียน"}</td>
+                        <td>{info.counts[k] || 0}</td>
+                        <td>
+                          <select
+                            aria-label={"จับคู่ " + k}
+                            disabled={k === "999" || !k}
+                            value={pairs[k] || ""}
+                            onChange={(e) => {
+                              const updated = { ...pairs };
+                              if (e.target.value) updated[k] = e.target.value;
+                              else delete updated[k];
+                              B({ ...doc, pairs: updated });
+                            }}
+                          >
+                            <option value="">ยังไม่จับคู่</option>
+                            {stations.map(([id, n]) => (
+                              <option key={id} value={id}>
+                                {n}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </article>
+        )}
       </main>
     </div>
   );
