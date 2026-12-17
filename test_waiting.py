@@ -540,3 +540,45 @@ def test_diagram_mapping(client):
     assert g["total"] == 14 and g["unmapped"] == 5
     assert g["nodes"]["admit"]["record"] == 2 and g["nodes"]["home"]["record"] == 4
     assert g["nodes"]["box_000000000abc"]["record"] == 3
+
+
+def test_hourly_history(client, monkeypatch):
+    base = datetime(2026, 1, 1, 0, 0, tzinfo=m.TZ)
+    monkeypatch.setattr(m, "now", lambda: base)
+    monkeypatch.setattr(m, "today", lambda: base.date())
+    m.put(m.settings, "diagram", {"revision": "before", "pairs": {"999": "home"}})
+
+    def store(offset, n):
+        t = base + timedelta(minutes=offset)
+        m.save_flow(
+            t.date(),
+            dict(
+                time=t.isoformat(),
+                groups={"all": {"total": n}},
+                rooms={"private": "x"},
+                locations=[],
+            ),
+        )
+
+    store(-1500, 9)
+    store(-1440, 10)
+    store(-60, 11)
+    m.put(m.settings, "diagram", {"revision": "after"})
+    store(-55, 12)
+    store(0, 13)
+    store(5, 14)
+    latest = client.get("/api/flow").json()
+    assert latest["groups"]["all"]["total"] == 14
+    assert len(latest["hours"]) == 25
+    assert latest["hours"][0] == "2025-12-31T00"
+    assert "2025-12-30T23" in latest["dates"]
+    archive = client.get("/api/flow?calendar_day=2025-12-30&hour=2025-12-30T23").json()
+    assert archive["groups"]["all"]["total"] == 9
+    assert len(archive["hours"]) == 24 and archive["hours"][0] == "2025-12-30T00"
+    assert m.flow_data("2025-12-31T00")["groups"]["all"]["total"] == 10
+    saved = client.get("/api/flow?hour=2025-12-31T23").json()
+    assert saved["diagram"] == {"revision": "before"}
+    assert saved["groups"]["all"]["total"] == 11
+    assert not {"locations", "rooms"} & saved.keys()
+    assert "groups" not in m.flow_data("2025-12-31T22")
+    assert m.flow_data("2026-01-01T00")["groups"]["all"]["total"] == 13

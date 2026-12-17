@@ -391,3 +391,21 @@ pre {
 .flowPage #pairs th {position:sticky;top:0;background:#edf4fa}
 .flowPage .flowTools input[type=color]{width:46px;height:38px;padding:3px}
 .flowPage .flowTools select {max-width:100%}
+
+.timeline {margin:14px 0 12px;padding:10px 15px;background:#f3f8fc;border:1px solid #dce9f3;border-radius:10px}
+.timeline .row button {font-size:14px;min-height:32px;padding:4px 12px}
+.timeline .row button[aria-label] {font:21px/1 sans-serif}
+.timeTrack {position:relative;margin:6px 10px 0}
+.timeTrack input[type=range] {position:absolute;z-index:1;left:-8px;top:0;width:calc(100% + 16px);margin:0;padding:0;min-width:0;height:28px;border:0;cursor:grab;opacity:0;touch-action:none}
+.timeTrack input:active {cursor:grabbing}
+.timeTrack input:focus-visible+div {outline:2px solid #247ba6;outline-offset:4px}
+.timeTrack>div {display:flex;justify-content:space-between;background:linear-gradient(#bfd2e2,#bfd2e2) center 13px / 100% 2px no-repeat}
+.timeTrack button {display:flex;flex-direction:column;gap:5px;min-width:0;width:4.16%;margin:0 -2.08%;padding:0;border:0;border-radius:0;min-height:42px;background:transparent;color:#63758a;font:13px/1.4 Sarabun,sans-serif}
+.timeTrack button:before {content:"";height:10px;width:10px;margin-top:9px;background:#c1cedb;border-radius:50%;box-shadow:0 0 0 2px #f3f8fc}
+.timeTrack .hasData:before {background:#128471}
+.timeTrack button[aria-current=true]:before,.timeTrack button:hover:before {background:#155b91;box-shadow:0 0 0 2px white,0 0 0 4px #155b91}
+.timeTrack button[aria-current=true] {color:#155b91;font-weight:bold}
+@media(max-width:760px){.timeline{padding:10px}.timeTrack button:not(:nth-child(4n+1)) span {display:none}.timeline .row b{width:100%}.timeline .row button{padding:4px 8px}}
+.timelineWrap {position:sticky;left:0;padding:0 14px}.timelineWrap:empty{display:none}.timelineWrap .timeline{margin-bottom:0}.timelineWrap .row button{min-height:30px}
+.timeTrack .hourTip {position:absolute;top:-26px;pointer-events:none;background:#174e73;color:white;padding:3px 10px;border-radius:6px;font-size:13px;white-space:nowrap;z-index:2}
+.dateEnds {display:flex;justify-content:space-between;font-size:13px;color:#365a74}

@@ -45,8 +45,29 @@ try {
   await page.goto(addr + "/flow");
   await page.getByText(/ทั้งหมด 459 ครั้ง/).waitFor();
   await page.screenshot({ path: "dist/flow-check.png" });
+  const bar = page.getByRole("slider", { name: "เลือกชั่วโมง" });
+  const bounds = await bar.boundingBox();
+  const trackEnd = bounds.x + bounds.width - 8,
+    trackY = bounds.y + 14;
+  await page.mouse.move(trackEnd, trackY);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 8, trackY, { steps: 10 });
+  await page.mouse.up();
+  assert.equal(await bar.inputValue(), "0");
+  await page.getByText("ไม่มีข้อมูลที่บันทึกไว้ในชั่วโมงนี้").waitFor();
+  assert.match(await page.locator(".hourTip").innerText(), /25\d\d/);
+  await page.mouse.click(trackEnd, trackY);
+  await page.getByText(/รอบแรกที่สำเร็จ/).waitFor();
+  await page.getByText(/ทั้งหมด 459 ครั้ง/).waitFor();
+  await page.getByLabel("เลือกวันที่ผัง").selectOption({ index: 1 });
+  await page.waitForFunction(
+    () => document.querySelector(".timeTrack input")?.max === "23",
+  );
+  assert.equal(await page.locator(".timeTrack button").count(), 24);
+  await page.getByText("ล่าสุด", { exact: true }).click();
+  await page.getByText(/วันนี้ .+ 25[0-9]{2} · ทั้งหมด 459/).waitFor();
   await page.getByRole("button", { name: "ฉุกเฉิน", exact: true }).click();
-  await page.getByText(/วันนี้ · ฉุกเฉิน/).waitFor();
+  await page.getByText(/วันนี้ .+ 25[0-9]{2} · ฉุกเฉิน/).waitFor();
   const inactive = page.locator('g[aria-label="จุดคัดกรอง"]');
   assert.equal(await inactive.getAttribute("aria-disabled"), "true");
   assert.equal(
@@ -73,6 +94,7 @@ try {
   assert.notEqual(start, moved);
   await page.getByText("บันทึกผัง").click();
   await page.reload();
+  await page.getByText(/ทั้งหมด 459 ครั้ง/).waitFor();
   await reg.waitFor();
   assert.equal(await reg.getAttribute("transform"), moved);
   await page.setViewportSize({ width: 390, height: 844 });

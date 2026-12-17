@@ -78,7 +78,7 @@ const builtins: [string, string, number, number, string, any, string][] = [
     152,
     "#a55c02",
     FlaskConical,
-    "จำนวน Visit ที่มีรายการใน lab_head วันนี้ นับแยกจากสถานะหลัก",
+    "จำนวน Visit ที่มีรายการใน lab_head ในวันที่เลือก นับแยกจากสถานะหลัก",
   ],
   [
     "doctor",
@@ -207,6 +207,8 @@ function line(a: number[], b: number[], bend: number) {
   };
 }
 export function Flow() {
+  const [calendar, setCalendar] = useState("");
+  const [hour, selectHour] = useState("");
   const [data, D] = useState<any>(),
     [error, E] = useState(false),
     [filter, F] = useState("all"),
@@ -250,7 +252,14 @@ export function Flow() {
     let active = true;
     async function load() {
       try {
-        const r = await fetch("/api/flow");
+        const r = await fetch(
+          "/api/flow" +
+            (hour
+              ? "?hour=" +
+                encodeURIComponent(hour) +
+                (calendar ? "&calendar_day=" + calendar.slice(0, 10) : "")
+              : ""),
+        );
         if (!r.ok) throw Error();
         const x = await r.json();
         let d = x.diagram;
@@ -267,6 +276,10 @@ export function Flow() {
           d = info.diagram;
         }
         if (active) {
+          if (hour && !x.hours.includes(hour)) {
+            selectHour("");
+            return;
+          }
           if (
             revision.current === null ||
             (!admin && revision.current !== (d.revision || ""))
@@ -284,16 +297,36 @@ export function Flow() {
         if (active) E(true);
       }
     }
-    load();
+    const delay = setTimeout(load, hour ? 90 : 0);
     const t = setInterval(() => {
       C(Date.now());
       load();
     }, 30000);
     return () => {
       active = false;
+      clearTimeout(delay);
       clearInterval(t);
     };
-  }, []);
+  }, [hour, calendar]);
+  const hours: string[] = data?.hours || [];
+  const last = hours.length - 1;
+  const index = hour ? Math.max(0, hours.indexOf(hour)) : last;
+  const loading = data?.hour !== hour;
+  const [hover, setHover] = useState<number | null>(null);
+  const dateLabel = (h: string) =>
+    new Date(h.slice(0, 10) + "T00:00:00+07:00").toLocaleDateString("th-TH", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "Asia/Bangkok",
+    });
+  const historicLabel = (h: string) =>
+    dateLabel(h) + " · " + h.slice(11) + ":00 น.";
+  function seek(i: number) {
+    E(false);
+    T(null);
+    selectHour(hours[Math.min(last, Math.max(i, 0))]);
+  }
   function link(a: number, b: number) {
     V(null);
     H(null);
@@ -407,13 +440,14 @@ export function Flow() {
         ? "กลับบ้าน (999) หรือรหัสที่จับคู่กับสิ้นสุด"
         : "ตำแหน่งตาม ovst.cur_dep ที่จับคู่ไว้ ไม่แยกรอกับกำลังรับบริการ";
   }
-  const g = data?.groups?.[filter],
+  const g = loading ? null : data?.groups?.[filter],
     missing = data?.missing || [];
   const point = (e) =>
     new DOMPoint(e.clientX, e.clientY).matrixTransform(
       svg.current!.getScreenCTM()!.inverse(),
     );
-  const stale = data?.time && clock - Date.parse(data.time) > 7 * 60000;
+  const stale =
+    !hour && data?.time && clock - Date.parse(data.time) > 7 * 60000;
   const total = (n) =>
     n ? (n.wait || 0) + (n.active || 0) + (n.record || 0) : 0;
   function disabled(i: number) {
@@ -534,6 +568,7 @@ export function Flow() {
                 </a>
                 <button
                   className="primary"
+                  disabled={!!hour}
                   onClick={() => {
                     A(true);
                     T(null);
@@ -566,17 +601,42 @@ export function Flow() {
             )}
           </div>
           <div className="row">
+            {!admin && !edit && data?.dates && (
+              <select
+                aria-label="เลือกวันที่ผัง"
+                value={calendar}
+                onChange={(e) => {
+                  setCalendar(e.target.value);
+                  selectHour(e.target.value);
+                  T(null);
+                  setHover(null);
+                  E(false);
+                }}
+              >
+                <option value="">ย้อนหลัง 24 ชั่วโมง</option>
+                {data.dates.map((h) => (
+                  <option key={h} value={h}>
+                    {dateLabel(h)}
+                  </option>
+                ))}
+              </select>
+            )}
             <b>
-              วันนี้ · {tabs[filter]} {g?.total?.toLocaleString() ?? "—"} ครั้ง
+              {hour
+                ? historicLabel(hour)
+                : hours.length
+                  ? "วันนี้ " + dateLabel(data.day || hours[last])
+                  : "วันนี้"}{" "}
+              · {tabs[filter]} {g?.total?.toLocaleString() ?? "—"} ครั้ง
             </b>{" "}
             <span>
-              อัปเดต{" "}
-              {data?.time
+              {hour ? "บันทึกเมื่อ" : "อัปเดต"}{" "}
+              {!loading && data?.time
                 ? new Date(data.time).toLocaleTimeString("th-TH", {
                     timeZone: "Asia/Bangkok",
                   })
                 : "—"}{" "}
-              · ดึงทุก 5 นาที
+              {hour ? "· รอบแรกที่สำเร็จในชั่วโมงนี้" : "· ดึงทุก 5 นาที"}
             </span>
             <span className="space" />
             {mapped ? (
@@ -598,7 +658,7 @@ export function Flow() {
               </>
             )}
           </div>
-          {(error || stale || data?.failed || !g || edit) && (
+          {(error || (!hour && (stale || data?.failed || !g)) || edit) && (
             <p className="notice">
               {admin
                 ? wire
@@ -606,11 +666,17 @@ export function Flow() {
                   : "ลากกล่องเพื่อจัดตำแหน่ง · เลือกลากเส้นเพื่อเชื่อมกล่อง · ตัวเลขอิงผังที่บันทึกล่าสุด"
                 : edit
                   ? "ลากกล่องหรือใช้ปุ่มลูกศร แล้วบันทึกในเบราว์เซอร์นี้"
-                  : error || stale || data?.failed
-                    ? "ข้อมูลอาจค้าง · ตรวจสอบการเชื่อมต่อและเวลาอัปเดต"
-                    : data
-                      ? "รอข้อมูลวันนี้จาก HOSxP"
-                      : "กำลังโหลดผัง…"}
+                  : error
+                    ? "โหลดข้อมูลไม่สำเร็จ"
+                    : loading
+                      ? "กำลังโหลดผัง…"
+                      : hour && !g
+                        ? "ไม่มีข้อมูลที่บันทึกไว้ในชั่วโมงนี้"
+                        : stale || data?.failed
+                          ? "ข้อมูลอาจค้าง · ตรวจสอบการเชื่อมต่อและเวลาอัปเดต"
+                          : data
+                            ? "รอข้อมูลวันนี้จาก HOSxP"
+                            : "กำลังโหลดผัง…"}
             </p>
           )}
         </article>
@@ -683,8 +749,119 @@ export function Flow() {
           </article>
         )}
         <article className="flowChart">
+          <div className="flowTools timelineWrap">
+            {!admin && !edit && hours.length >= 24 && (
+              <section className="timeline" aria-label="ผังย้อนหลัง 24 ชั่วโมง">
+                <div className="row">
+                  <b>
+                    {hour
+                      ? "ย้อนหลัง · " + historicLabel(hour)
+                      : "ย้อนหลัง 24 ชั่วโมง"}
+                  </b>
+                  <button
+                    disabled={index <= 0}
+                    aria-label="ก่อนหน้า 1 ชั่วโมง"
+                    onClick={() => seek(index - 1)}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    disabled={index === last}
+                    aria-label="ถัดไป 1 ชั่วโมง"
+                    onClick={() => seek(index + 1)}
+                  >
+                    ›
+                  </button>
+                  <button
+                    aria-pressed={!hour}
+                    onClick={() => {
+                      setCalendar("");
+                      selectHour("");
+                      T(null);
+                      E(false);
+                    }}
+                  >
+                    ล่าสุด
+                  </button>
+                  <span className="space" />
+                  <small>
+                    {hour && !loading && !g
+                      ? "ไม่มีข้อมูลที่บันทึกไว้ในชั่วโมงนี้"
+                      : "เวลาประเทศไทย · จุดสีเทาไม่มีข้อมูล"}
+                  </small>
+                </div>
+                <div
+                  className="timeTrack"
+                  onPointerLeave={() => setHover(null)}
+                >
+                  <input
+                    type="range"
+                    min={0}
+                    max={last}
+                    step={1}
+                    value={index}
+                    aria-label="เลือกชั่วโมง"
+                    aria-valuetext={hour ? historicLabel(hour) : "ล่าสุด"}
+                    onPointerMove={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setHover(
+                        Math.max(
+                          0,
+                          Math.min(
+                            last,
+                            Math.round(
+                              (last * (e.clientX - r.left - 8)) /
+                                (r.width - 16),
+                            ),
+                          ),
+                        ),
+                      );
+                    }}
+                    onPointerUp={(e) => {
+                      if (e.pointerType === "touch") setHover(null);
+                    }}
+                    onPointerDown={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      if (!hour && e.clientX >= r.right - 10) seek(last);
+                    }}
+                    onChange={(e) => seek(Number(e.target.value))}
+                  />
+                  <div>
+                    {hours.map((h, i) => (
+                      <button
+                        key={h}
+                        title={historicLabel(h)}
+                        aria-label={historicLabel(h)}
+                        aria-current={i === index}
+                        className={data.available.includes(h) ? "hasData" : ""}
+                        onMouseEnter={() => setHover(i)}
+                        onClick={() => seek(i)}
+                      >
+                        <span>{h.slice(11)}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {hover !== null && hours[hover] && (
+                    <output
+                      className="hourTip"
+                      style={{
+                        left: (hover / last) * 100 + "%",
+                        transform: "translateX(-" + (hover / last) * 100 + "%)",
+                      }}
+                    >
+                      {historicLabel(hours[hover])}
+                    </output>
+                  )}
+                </div>
+                <div className="dateEnds">
+                  <span>{dateLabel(hours[0])}</span>
+                  <span>{dateLabel(hours[last])}</span>
+                </div>
+              </section>
+            )}
+          </div>
           <svg
-            viewBox="0 0 1404 620"
+            viewBox="0 12 1404 608"
             ref={svg}
             style={{ width: zoom * 100 + "%", minWidth: 1050 * zoom }}
             aria-label="ผังการไหลของผู้ป่วย"
@@ -971,10 +1148,10 @@ export function Flow() {
         )}
         <p>
           {mapped ? (
-            "นับ Visit วันนี้จากตำแหน่งที่บันทึกใน cur_dep · AN เข้า Admit ก่อน · 999 กลับบ้าน · รวม ER และแผนกที่เลือก"
+            "นับ Visit จากตำแหน่งที่บันทึกใน cur_dep · AN เข้า Admit ก่อน · 999 กลับบ้าน · รวม ER และแผนกที่เลือก"
           ) : (
             <>
-              นับตามเหตุการณ์ที่บันทึกในวันนี้ รวม ER 011 และแผนกที่เลือก · LAB
+              นับตามเหตุการณ์ที่บันทึกในวันที่เลือก รวม ER 011 และแผนกที่เลือก · LAB
               และเอกซเรย์นับสะสม อาจซ้ำกับสถานะหลัก · เส้นแสดงเส้นทางบริการตัวอย่าง
               กดกล่องเพื่อดูเกณฑ์
             </>

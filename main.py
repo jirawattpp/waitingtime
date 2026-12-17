@@ -27,6 +27,7 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    func,
     select,
 )
 
@@ -82,6 +83,7 @@ def table(name):
 
 settings = table("system_settings")
 daily = table("daily_statistics")
+flow_hours = table("flow_hours")
 logs = Table(
     "audit_logs",
     meta,
@@ -384,6 +386,37 @@ def tick():
         put(settings, "clock", clock)
 
 
+def public_flow(cached, diagram):
+    cached = cached.copy()
+    cached.pop("rooms", None)
+    locations = cached.pop("locations", None)
+    if diagram.get("enabled"):
+        if locations is not None:
+            cached.update(mapped(locations, diagram))
+        else:
+            cached.pop("groups", None)
+    return dict(diagram={k: v for k, v in diagram.items() if k != "pairs"}, **cached)
+
+
+def save_flow(day, result):
+    captured = datetime.fromisoformat(result["time"]).astimezone(TZ)
+    if day != captured.date():
+        return
+    key = captured.isoformat(timespec="hours")[:13]
+    live = dict(day=str(day), failed=False, **result)
+    with db.begin() as c:
+        c.execute(settings.delete().where(settings.c.key == "flow"))
+        c.execute(settings.insert().values(key="flow", data=live))
+        if c.scalar(select(flow_hours.c.key).where(flow_hours.c.key == key)) is None:
+            diagram = (
+                c.scalar(select(settings.c.data).where(settings.c.key == "diagram"))
+                or {}
+            )
+            c.execute(
+                flow_hours.insert().values(key=key, data=public_flow(live, diagram))
+            )
+
+
 def refresh_flow():
     day = today()
     s = config()
@@ -391,7 +424,7 @@ def refresh_flow():
         return
     try:
         result = snapshot(day, s, None if DEMO else connection())
-        put(settings, "flow", dict(day=str(day), failed=False, **result))
+        save_flow(day, result)
     except Exception as exc:
         old = get(settings, "flow", {})
         put(settings, "flow", {**old, "failed": True})
@@ -420,8 +453,9 @@ async def lifespan(app):
     if env("NO_TIMER") != "1":
         scheduler.add_job(
             refresh_flow,
-            "interval",
-            minutes=5,
+            "cron",
+            minute="*/5",
+            timezone=TZ,
             max_instances=1,
             coalesce=True,
             next_run_time=now(),
@@ -560,23 +594,47 @@ def public_stat(row, goal):
 
 
 @app.get("/api/flow")
-def flow_data():
-    cached = get(settings, "flow", {})
-    if cached.get("day") != str(today()):
-        cached = {"failed": cached.get("failed", False)}
-    diagram = get(settings, "diagram", {})
-    cached.pop("rooms", None)
-    locations = cached.pop("locations", None)
-    if diagram.get("enabled"):
-        if locations is not None:
-            cached.update(mapped(locations, diagram))
-        else:
-            cached.pop("groups", None)
+def flow_data(hour: str = "", calendar_day: date | None = None):
+    current = now()
+    hours = [
+        (current - timedelta(hours=i)).strftime("%Y-%m-%dT%H")
+        for i in range(24, -1, -1)
+    ]
+    if calendar_day:
+        hours = [f"{calendar_day}T{h:02}" for h in range(24)]
+    with db.connect() as c:
+        first = func.min(flow_hours.c.key)
+        dates = list(
+            c.scalars(
+                select(first)
+                .group_by(func.substr(flow_hours.c.key, 1, 10))
+                .order_by(first.desc())
+            )
+        )
+        available = list(
+            c.scalars(
+                select(flow_hours.c.key).where(
+                    flow_hours.c.key.between(hours[0], hours[-1])
+                )
+            )
+        )
+    if hour:
+        result = get(flow_hours, hour) if hour in hours else None
+        if result is None:
+            result = public_flow({}, get(settings, "diagram", {}))
+    else:
+        cached = get(settings, "flow", {})
+        if cached.get("day") != str(today()):
+            cached = {"failed": cached.get("failed", False)}
+        result = public_flow(cached, get(settings, "diagram", {}))
     return dict(
         hospital=config().hospital,
         demo=DEMO,
-        diagram={k: v for k, v in diagram.items() if k != "pairs"},
-        **cached,
+        hours=hours,
+        dates=dates,
+        available=available,
+        hour=hour,
+        **result,
     )
 
 
