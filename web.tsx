@@ -937,7 +937,11 @@ function Instruments({ run, live, demo, M }) {
                   confirm: year,
                 });
                 await load(d.year);
-                M(status[r.status] + " · " + r.response);
+                M(
+                  r.status === "ok"
+                    ? `✅ ส่งสำเร็จ ${d.rows.length} รายการ ไม่มีรายการถูกปฏิเสธ`
+                    : status[r.status] + " · ดูรายละเอียดในประวัติส่งอุปกรณ์",
+                );
               })
             }
           >
@@ -1096,7 +1100,7 @@ function Admin() {
         <nav className="row">
           {[
             ["", "ภาพรวมและประมวลผล"],
-            ["/submissions", "ส่งข้อมูล สสจ."],
+            ["/submissions", "ส่งข้อมูลเวลารอคอย"],
             ["/instrument", "ส่งอุปกรณ์ สสจ."],
             ["/database", "ฐานข้อมูล HOSxP"],
             ["/sql", "แก้ไข SQL"],
