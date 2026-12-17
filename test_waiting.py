@@ -582,3 +582,121 @@ def test_hourly_history(client, monkeypatch):
     assert not {"locations", "rooms"} & saved.keys()
     assert "groups" not in m.flow_data("2025-12-31T22")
     assert m.flow_data("2026-01-01T00")["groups"]["all"]["total"] == 13
+
+
+def test_provincial_instrument_sql():
+    import sqlite3
+    from instrument import query, validate
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.create_function("if", 3, lambda test, a, b: a if test else b)
+    db.create_function("year", 1, lambda x: int(x[:4]))
+    db.create_function("month", 1, lambda x: int(x[5:7]))
+    db.create_function("concat", 2, lambda a, b: a + b if b is not None else None)
+    db.executescript("""
+        create table opdconfig(hospitalcode text);
+        insert into opdconfig values ('11256');
+        create table opitemrece(rxdate text,hn text,qty int,sum_price real,vn text,an text,pttype text,icode text);
+        create table pttype(pttype text,hipdata_code text);
+        create table nondrugitems(icode text,nhso_adp_code text);
+        insert into pttype values('74','WEL'),('1','OFC'),('2','LGO'),('3','SSS');
+        insert into nondrugitems values('a','8307'),('b','8706'),('c','9999');
+        insert into opitemrece values
+        ('2025-09-30','z',1,100,'1',null,'1','a'),
+        ('2025-10-01','x',1,100,'1',null,'74','a'),
+        ('2025-10-01','x',2,200,'1',null,'74','b'),
+        ('2026-09-30','x',1,120,'2','1','1','a'),
+        ('2026-09-30','x',1,125,'3','1','1','a'),
+        ('2026-09-30','y',1,130,'4',null,'2','a'),
+        ('2026-09-30','y',1,135,'5',null,'3','a'),
+        ('2026-09-30','y',1,140,'6',null,'99','a'),
+        ('2026-09-30','z',1,100,'7',null,'3','c'),
+        ('2026-10-01','z',1,100,'8',null,'1','a');
+    """)
+    sql = query(2569, datetime(2026, 12, 17).date())
+    assert "n.billcode" not in sql and sql.count("n.nhso_adp_code") == 5
+    # SQLite lacks MariaDB WITH ROLLUP. Expand its two per-year levels for this fixture.
+    prefix, rest = sql.split("  select b.fy, b.billcode, b.fund,")
+    block, suffix = rest.split("  group by b.fy, b.billcode, b.fund with rollup")
+    expanded = (
+        prefix
+        + "  union all ".join(
+            "select b.fy, " + head + "," + block + " group by b.fy" + tail
+            for head, tail in [
+                ("b.billcode,b.fund", ",b.billcode,b.fund"),
+                ("b.billcode,null", ",b.billcode"),
+                ("null,null", ""),
+            ]
+        )
+        + suffix
+    )
+    rows, issues = validate(db.execute(expanded).fetchall(), 2569, "11256")
+    db.close()
+    assert not issues
+    result = {(r["billcode"], r["fund"]): r for r in rows}
+    assert set(f for b, f in result) == {
+        "ALL",
+        "OFC",
+        "SSS",
+        "LGO",
+        "OTHER",
+        "UCS",
+        "DIS",
+    }
+    assert result["8706", "DIS"]["qty"] == 2 and result["8307", "UCS"]["qty"] == 1
+    total = result["ALL", "ALL"]
+    assert (
+        total["person_count"],
+        total["visit_count"],
+        total["qty"],
+        total["amount"],
+    ) == (2, 5, 8, "950.00")
+
+
+def test_instrument_delivery(client, monkeypatch):
+    from instrument import FIELDS, URL
+
+    with TestClient(m.app) as anon:
+        assert anon.get("/api/instrument").status_code == 401
+        assert (
+            anon.post(
+                "/api/instrument/send?year=2569", json={}, headers=headers
+            ).status_code
+            == 401
+        )
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    url = "/api/instrument/"
+
+    def post(action, **body):
+        return client.post(url + action + "?year=2569", headers=headers, json=body)
+
+    assert post("preview").status_code == 409
+    s = Settings()
+    s.code = "11256"
+    monkeypatch.setattr(m, "config", lambda: s)
+    monkeypatch.setattr(m, "DEMO", False)
+    monkeypatch.setenv("ALLOW_LIVE", "yes")
+    monkeypatch.setattr(m, "connection", lambda: None)
+    rows = [
+        dict(zip(FIELDS, ["11256", 2569, b, f, 1, 1, 2, 105.75]))
+        for b in ("8307", "ALL")
+        for f in ("LGO", "ALL")
+    ]
+    monkeypatch.setattr(m.instrument, "read", lambda *_: rows)
+    with patch.object(
+        m.httpx,
+        "post",
+        return_value=httpx.Response(200, json={"ok": True, "saved": 4, "rejected": []}),
+    ) as send:
+        p = post("preview").json()
+        assert not p["errors"] and not send.called
+        assert post("send", token=p["token"], confirm="2570").status_code == 409
+        p = post("preview").json()
+        assert post("send", token=p["token"], confirm="2569").json()["status"] == "ok"
+        assert post("send", token=p["token"], confirm="2569").status_code == 409
+        assert not post("preview").json()["token"]
+        assert send.call_count == 1 and send.call_args.args == (URL,)
+        assert send.call_args.kwargs["content"].decode().splitlines()[0] == ",".join(
+            FIELDS
+        )

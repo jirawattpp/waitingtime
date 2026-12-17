@@ -176,6 +176,14 @@ try {
   await other.close();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(addr + "/admin");
+  await page.getByText("ส่งอุปกรณ์ สสจ.", { exact: true }).click();
+  await page.getByLabel("ปีงบอุปกรณ์").selectOption("2569");
+  await page.getByText("ดู SQL สำหรับปีงบ 2569").click();
+  await page
+    .locator(".instrument pre")
+    .filter({ hasText: "n.nhso_adp_code" })
+    .waitFor();
+  assert(await page.getByText("ส่งอุปกรณ์เข้า สสจ.", { exact: true }).isDisabled());
   await page.getByText("แก้ไข SQL", { exact: true }).click();
   await page.getByText("SQL สำหรับ HOSxP XE4").waitFor();
   const sql = page.getByLabel("SQL", { exact: true });

@@ -682,11 +682,11 @@ function History({ items }) {
             ? "ด้วยมือ"
             : x.kind}{" "}
         · {x.day} · {status[x.status] || x.status}
-        {x.kind === "send" &&
+        {["send", "instrument"].includes(x.kind) &&
           /^\d{3} /.test(x.data.response || "") &&
           " · HTTP " + x.data.response.slice(0, 3)}
       </summary>
-      {x.kind === "send" && (
+      {["send", "instrument"].includes(x.kind) && (
         <>
           <b>ผลตอบกลับ สสจ.</b>
           <pre>{x.data.response || "ยังไม่มีผลตอบกลับ"}</pre>
@@ -874,6 +874,191 @@ function SqlEditor({ run, M, demo }) {
     </article>
   );
 }
+function Instruments({ run, live, demo, M }) {
+  const [d, D] = useState<any>();
+  const load = async (year = 0) => {
+    D(await api("instrument?year=" + year));
+  };
+  useEffect(() => {
+    run(() => load());
+  }, []);
+  if (!d) return null;
+  const total = d.rows?.find((r) => r.billcode === "ALL" && r.fund === "ALL");
+  return (
+    <>
+      <article className="instrument">
+        <h2>ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.</h2>
+        <p className="notice">จังหวัดจะแทนที่ข้อมูลทั้งปีงบที่เลือก ตรวจยอดก่อนส่งทุกครั้ง</p>
+        <div className="row">
+          <label>
+            ปีงบประมาณ พ.ศ.{" "}
+            <select
+              aria-label="ปีงบอุปกรณ์"
+              value={d.year}
+              onChange={(e) => run(() => load(Number(e.target.value)))}
+            >
+              {Array.from({ length: d.current - 2568 }, (_, i) => (
+                <option key={i}>{d.current - i}</option>
+              ))}
+            </select>
+          </label>
+          <span>
+            {dateText(d.start)} – {dateText(d.end)}
+          </span>
+          <button
+            className="primary"
+            disabled={demo}
+            onClick={() =>
+              run(async () => {
+                D({ ...d, rows: null, token: null, errors: [] });
+                D(await api("instrument/preview?year=" + d.year, {}));
+              })
+            }
+          >
+            ดึงข้อมูลอุปกรณ์
+          </button>
+          <button
+            disabled={!live || !d.token}
+            onClick={() =>
+              run(async () => {
+                const year = prompt(
+                  "ข้อมูลปีงบ " +
+                    d.year +
+                    " ที่จังหวัดจะถูกแทนที่ทั้งปีด้วยข้อมูล " +
+                    d.rows.length +
+                    " แถว พิมพ์ปีงบเพื่อยืนยัน",
+                );
+                if (year === null) return;
+                if (year !== String(d.year))
+                  throw Error("ปีงบไม่ตรง ยกเลิกการส่งแล้ว");
+                D({ ...d, token: null });
+                const r = await api("instrument/send?year=" + d.year, {
+                  token: d.token,
+                  confirm: year,
+                });
+                await load(d.year);
+                M(status[r.status] + " · " + r.response);
+              })
+            }
+          >
+            ส่งอุปกรณ์เข้า สสจ.
+          </button>
+        </div>
+        {!live && (
+          <p>ยังไม่เปิดส่งจริง{demo ? " · ข้อมูลจำลองดูได้เฉพาะเงื่อนไขและ SQL" : ""}</p>
+        )}
+        <p>
+          ใช้ nhso_adp_code เป็น billcode · สิทธิจาก hipdata_code · WEL รวม UCS ·
+          สิทธิ 74 เฉพาะ 7 รหัสเข้า DIS
+        </p>
+        <details>
+          <summary>ดู SQL สำหรับปีงบ {d.year}</summary>
+          <pre>{d.sql}</pre>
+        </details>
+        {d.errors?.map((x) => (
+          <p key={x} className="notice">
+            {x}
+          </p>
+        ))}
+        {total && (
+          <h3>
+            รพ. {total.hospcode} · {total.person_count} คน · {total.visit_count}{" "}
+            ครั้ง · {total.qty} ชิ้น ·{" "}
+            {Number(total.amount).toLocaleString("th-TH", {
+              minimumFractionDigits: 2,
+            })}{" "}
+            บาท
+          </h3>
+        )}
+        {d.rows?.length > 0 && (
+          <>
+            <p>
+              {d.rows.length} แถว รวมยอด ALL ที่นับคนและครั้งไม่ซ้ำ · ผลตรวจใช้ได้ 10 นาที
+            </p>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {["รหัสอุปกรณ์", "สิทธิ", "คน", "ครั้ง", "ชิ้น", "บาท"].map((k) => (
+                      <th key={k}>{k}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.rows.map((r, i) => (
+                    <tr
+                      key={i}
+                      style={{
+                        fontWeight:
+                          r.billcode === "ALL" || r.fund === "ALL" ? 600 : 400,
+                      }}
+                    >
+                      {[
+                        "billcode",
+                        "fund",
+                        "person_count",
+                        "visit_count",
+                        "qty",
+                        "amount",
+                      ].map((k) => (
+                        <td key={k}>{r[k]}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </article>
+      <article>
+        <h2>ประวัติส่งอุปกรณ์ ปีงบ {d.year}</h2>
+        {!d.records.length && <p>ยังไม่มีประวัติการส่ง</p>}
+        {d.records.map((x) => (
+          <div key={x.id}>
+            <History items={[x]} />
+            {["unknown", "pending"].includes(x.status) && (
+              <div className="row">
+                หลังตรวจสอบกับจังหวัดแล้ว
+                {[true, false].map((accepted) => (
+                  <button
+                    key={String(accepted)}
+                    onClick={() =>
+                      run(async () => {
+                        if (
+                          !confirm(
+                            "ยืนยันผลจากจังหวัดสำหรับปี " +
+                              d.year +
+                              " ว่า" +
+                              (accepted ? "รับครบแล้ว" : "ไม่ได้รับข้อมูล") +
+                              "?",
+                          )
+                        )
+                          return;
+                        M(
+                          await api(
+                            "reconcile?record=" +
+                              x.id +
+                              "&accepted=" +
+                              accepted,
+                            {},
+                          ),
+                        );
+                        await load(d.year);
+                      })
+                    }
+                  >
+                    {accepted ? "รับครบแล้ว" : "ยังไม่ได้รับ"}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </article>
+    </>
+  );
+}
 function Admin() {
   const [a, A] = useState(iso(-7)),
     [b, B] = useState(iso(-1)),
@@ -912,6 +1097,7 @@ function Admin() {
           {[
             ["", "ภาพรวมและประมวลผล"],
             ["/submissions", "ส่งข้อมูล สสจ."],
+            ["/instrument", "ส่งอุปกรณ์ สสจ."],
             ["/database", "ฐานข้อมูล HOSxP"],
             ["/sql", "แก้ไข SQL"],
             ["/flow", "จับคู่แผนก"],
@@ -933,7 +1119,9 @@ function Admin() {
         )}
         {d && (
           <fieldset disabled={busy}>
-            {path.endsWith("/sql") ? (
+            {path.endsWith("/instrument") ? (
+              <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
+            ) : path.endsWith("/sql") ? (
               <SqlEditor run={run} M={M} demo={d.demo} />
             ) : path.endsWith("database") ? (
               <form

@@ -1,4 +1,5 @@
 import base64
+import instrument
 from flow import snapshot, Diagram, mapped
 from cryptography.fernet import Fernet
 from pymysql import MySQLError
@@ -722,13 +723,133 @@ def overview(start: date, end: date):
         config=config(),
         demo=DEMO,
         live=sending_enabled(),
-        logs=history(logs.c.kind.notin_(["send", "schedule", "test"]), limit=60),
+        logs=history(
+            logs.c.kind.notin_(["send", "schedule", "test", "instrument"]), limit=60
+        ),
         records=records,
         missing=[d for d in ds if d < today() and str(d) not in sent],
         clock=get(settings, "clock"),
         connection=connection_form(),
         busy=lock.locked(),
     )
+
+
+instrument_previews = {}
+
+
+def instrument_logs(year):
+    return history(logs.c.kind == "instrument", logs.c.day == str(year), limit=30)
+
+
+@app.get("/api/instrument", dependencies=auth)
+def instrument_info(year: int = 0):
+    day = today()
+    current = instrument.fiscal(day)
+    year = year or current
+    if not 2569 <= year <= current:
+        raise HTTPException(422, "ปีงบประมาณไม่ถูกต้อง")
+    bounds = instrument.params(year, day)
+    return dict(
+        year=year,
+        current=current,
+        start=bounds["start"],
+        end=bounds["stop"] - timedelta(days=1),
+        sql=instrument.query(year, day),
+        records=instrument_logs(year),
+    )
+
+
+@app.post("/api/instrument/preview", dependencies=auth)
+def instrument_preview(request: Request, year: int):
+    if DEMO:
+        raise HTTPException(409, "ต้องเชื่อมต่อฐาน XE4 ก่อนดึงข้อมูลอุปกรณ์")
+    with exclusive():
+        info = instrument_info(year)
+        code = config().code
+        session = request.cookies.get("wt")
+        instrument_previews.pop(session, None)
+        day = today()
+        try:
+            rows, errors = instrument.validate(
+                instrument.read(connection(), year, day), year, code
+            )
+        except (MySQLError, ValueError, OSError, ArithmeticError) as exc:
+            num = (
+                exc.args[0]
+                if isinstance(exc, MySQLError)
+                and exc.args
+                and isinstance(exc.args[0], int)
+                else "-"
+            )
+            raise HTTPException(
+                422,
+                f"ดึงข้อมูลไม่สำเร็จ ({num}) ตรวจสิทธิ SELECT และฟิลด์ nhso_adp_code, hipdata_code, rxdate, sum_price",
+            ) from None
+        last = info["records"][0] if info["records"] else None
+        if last and last["status"] in ("pending", "unknown"):
+            errors.append("รายการก่อนหน้ายังไม่ยืนยัน โปรดตรวจสอบกับจังหวัดก่อนส่งซ้ำ")
+        if last and last["status"] == "ok" and last["data"]["rows"] == rows:
+            errors.append("ส่งยอดชุดเดียวกันสำเร็จแล้ว")
+        token = secrets.token_hex(24)
+        if not errors:
+            instrument_previews[session] = (
+                token,
+                year,
+                day,
+                code,
+                get(settings, "xe4"),
+                rows,
+                time.time() + 600,
+                last and last["id"],
+            )
+        return dict(
+            **info, rows=rows, errors=errors, token=token if not errors else None
+        )
+
+
+@app.post("/api/instrument/send", dependencies=auth)
+def instrument_send(request: Request, year: int, body: dict):
+    with exclusive():
+        if not sending_enabled():
+            raise HTTPException(403, "ยังไม่เปิดส่งจริง")
+        session = request.cookies.get("wt")
+        entry = instrument_previews.pop(session, None)
+        recent = instrument_logs(year)
+        if (
+            not entry
+            or entry[:5]
+            != (body.get("token"), year, today(), config().code, get(settings, "xe4"))
+            or body.get("confirm") != str(year)
+            or time.time() > entry[6]
+            or entry[7] != (recent[0]["id"] if recent else None)
+        ):
+            raise HTTPException(409, "ดึงข้อมูลใหม่และยืนยันปีงบอีกครั้ง")
+        rows = entry[5]
+        content = instrument.encode(rows)
+        idx = log("instrument", "pending", year, rows=rows)
+        status = "unknown"
+        try:
+            res = httpx.post(
+                instrument.URL,
+                content=content,
+                headers={"Content-Type": "text/csv"},
+                timeout=30,
+                follow_redirects=False,
+            )
+            response = str(res.status_code) + " " + res.text[:1500]
+            if confirmed_receipt(response, len(rows)):
+                status = "ok"
+            elif 400 <= res.status_code < 500 and res.status_code not in (408, 409):
+                status = "failed"
+        except httpx.HTTPError as exc:
+            response = type(exc).__name__
+        with db.begin() as c:
+            c.execute(
+                logs.update()
+                .where(logs.c.id == idx)
+                .values(status=status, data=dict(rows=rows, response=response))
+            )
+        return dict(status=status, response=response)
 
 
 @app.post("/api/database", dependencies=auth)
@@ -958,7 +1079,7 @@ def reconcile(record: int, accepted: bool):
     with exclusive():
         entry = history(
             logs.c.id == record,
-            logs.c.kind == "send",
+            logs.c.kind.in_(["send", "instrument"]),
             logs.c.status.in_(["pending", "unknown"]),
             limit=1,
         )
