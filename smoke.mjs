@@ -178,6 +178,11 @@ try {
   await page.goto(addr + "/admin");
   await page.getByText("ส่งอุปกรณ์ สสจ.", { exact: true }).click();
   await page.getByLabel("ปีงบอุปกรณ์").selectOption("2569");
+  await page.getByText(/ตั้งเวลาส่งอุปกรณ์ · ปีงบ 2569/).waitFor();
+  await page.getByLabel("ความถี่ส่งอุปกรณ์").selectOption("monthly");
+  await page.getByLabel("วันที่ส่งอุปกรณ์").selectOption("31");
+  await page.getByText("บันทึกเวลาส่งอุปกรณ์", { exact: true }).click();
+  await page.getByText(/บันทึกตารางส่งอุปกรณ์ปีงบ 2569/).waitFor();
   await page.getByText("ดู SQL สำหรับปีงบ 2569").click();
   await page
     .locator(".instrument pre")
@@ -192,6 +197,8 @@ try {
   await page.getByText("ยกเลิกการแก้ส่วนนี้").click();
   assert((await sql.inputValue()).includes("opdscreen_bp"));
   await page.getByText("ส่งข้อมูลเวลารอคอย", { exact: true }).click();
+  await page.getByText("บันทึกเวลาส่งข้อมูลเวลารอคอย").click();
+  await page.getByText("บันทึกตารางส่งเวลารอคอยแล้ว").waitFor();
   await page.getByText("ดึงข้อมูลและตรวจสอบ").click();
   await page.getByText(/ผลตรวจสอบมีอายุ/).waitFor();
   assert(await page.getByRole("button", { name: "ยืนยันส่ง สสจ." }).isDisabled());

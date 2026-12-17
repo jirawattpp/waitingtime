@@ -1,10 +1,13 @@
 """Fiscal-year instrument submissions. Only aggregate rows leave the HIS."""
 
+import calendar
 import csv
 import io
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
+from pydantic import BaseModel, Field
 
 from engine import connect
 
@@ -109,3 +112,28 @@ def encode(rows):
     writer.writeheader()
     writer.writerows(rows)
     return out.getvalue().encode("utf8")
+
+
+class DeliverySchedule(BaseModel):
+    enabled: bool = False
+    frequency: Literal["weekly", "monthly"] = "weekly"
+    weekday: int = Field(default=0, ge=0, le=6)
+    monthday: int = Field(default=1, ge=1, le=31)
+    at: str = Field(default="02:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+    def following(self, t):
+        hour, minute = map(int, self.at.split(":"))
+        target = t.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if self.frequency == "weekly":
+            target += timedelta(days=(self.weekday - t.weekday()) % 7)
+            return target if target > t else target + timedelta(days=7)
+
+        def in_month(d):
+            return d.replace(
+                day=min(self.monthday, calendar.monthrange(d.year, d.month)[1])
+            )
+
+        first = in_month(target)
+        if first > t:
+            return first
+        return in_month(target.replace(day=1) + timedelta(days=32))

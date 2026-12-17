@@ -700,3 +700,72 @@ def test_instrument_delivery(client, monkeypatch):
         assert send.call_args.kwargs["content"].decode().splitlines()[0] == ",".join(
             FIELDS
         )
+
+
+def test_instrument_calendar():
+    from instrument import DeliverySchedule
+
+    t = datetime(2028, 2, 1, 10, tzinfo=m.TZ)
+    monthly = DeliverySchedule(frequency="monthly", monthday=31, at="05:15")
+    assert monthly.following(t) == datetime(2028, 2, 29, 5, 15, tzinfo=m.TZ)
+    assert monthly.following(t.replace(year=2027)).day == 28
+    assert monthly.following(monthly.following(t)).day == 31
+    weekly = DeliverySchedule(weekday=t.weekday(), at="10:00")
+    assert weekly.following(t) == t + timedelta(days=7)
+
+
+def test_instrument_timer(client, monkeypatch):
+    from instrument import FIELDS
+
+    url = "/api/instrument/schedule?year=2570"
+    plan = dict(enabled=True, frequency="monthly", monthday=31, at="04:30")
+    with TestClient(m.app) as anon:
+        assert anon.post(url, json=plan, headers=headers).status_code == 401
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    t = datetime(2027, 2, 1, 3, tzinfo=m.TZ)
+    monkeypatch.setattr(m, "now", lambda: t)
+    monkeypatch.setattr(m, "today", lambda: t.date())
+    assert client.post(url, json=plan, headers=headers).status_code == 409
+    s = Settings()
+    s.code = "11256"
+    monkeypatch.setattr(m, "config", lambda: s)
+    monkeypatch.setattr(m, "DEMO", False)
+    monkeypatch.setenv("ALLOW_LIVE", "yes")
+    monkeypatch.setattr(m, "connection", lambda: None)
+    rows = [
+        dict(zip(FIELDS, ["11256", 2570, b, f, 1, 1, 1, 200]))
+        for b in ("8307", "ALL")
+        for f in ("OFC", "ALL")
+    ]
+    monkeypatch.setattr(m.instrument, "read", lambda *_: rows)
+    assert client.post(url, json=plan, headers=headers).is_success
+    assert not m.instrument_info(2569)["schedule"]["enabled"]
+    with patch.object(
+        m.httpx,
+        "post",
+        return_value=httpx.Response(200, json={"ok": True, "saved": 4, "rejected": []}),
+    ) as send:
+        m.instrument_tick()
+        assert not send.called
+        t = t.replace(day=28, hour=5)
+        m.instrument_tick()
+        m.instrument_tick()
+        assert send.call_count == 1
+        assert m.instrument_logs(2570)[0]["data"]["method"] == "auto"
+        t = t.replace(month=3, day=31)
+        m.instrument_tick()
+        assert send.call_count == 1
+        assert m.instrument_info(2570)["runs"][0]["status"] == "skipped"
+        t = t.replace(month=4, day=30)
+        send.side_effect = httpx.ReadTimeout("timeout")
+        for r in rows:
+            r["amount"] = 201
+        m.instrument_tick()
+        assert m.instrument_logs(2570)[0]["status"] == "unknown"
+        t = t.replace(month=5, day=31)
+        m.instrument_tick()
+        assert m.instrument_info(2570)["runs"][0]["status"] == "blocked"
+        assert send.call_count == 2
+        assert client.post(
+            url, json={**plan, "enabled": False}, headers=headers
+        ).is_success

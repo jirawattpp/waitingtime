@@ -38,6 +38,7 @@ from engine import (
     registry,
     TZ,
     Settings,
+    Schedule,
     aggregate,
     days,
     env,
@@ -469,6 +470,14 @@ async def lifespan(app):
             coalesce=True,
             next_run_time=now(),
         )
+        scheduler.add_job(
+            instrument_tick,
+            "interval",
+            seconds=30,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=now(),
+        )
         scheduler.start()
     yield
     if scheduler.running:
@@ -756,6 +765,17 @@ def instrument_info(year: int = 0):
         end=bounds["stop"] - timedelta(days=1),
         sql=instrument.query(year, day),
         records=instrument_logs(year),
+        schedule=get(settings, "instrument_schedules", {}).get(
+            str(year), instrument.DeliverySchedule().model_dump()
+        ),
+        runs=history(
+            logs.c.kind == "instrument_run", logs.c.day == str(year), limit=12
+        ),
+        enabled_years=[
+            k
+            for k, v in get(settings, "instrument_schedules", {}).items()
+            if v["enabled"]
+        ],
     )
 
 
@@ -825,31 +845,114 @@ def instrument_send(request: Request, year: int, body: dict):
         ):
             raise HTTPException(409, "ดึงข้อมูลใหม่และยืนยันปีงบอีกครั้ง")
         rows = entry[5]
-        content = instrument.encode(rows)
-        idx = log("instrument", "pending", year, rows=rows)
-        status = "unknown"
-        try:
-            res = httpx.post(
-                instrument.URL,
-                content=content,
-                headers={"Content-Type": "text/csv"},
-                timeout=30,
-                follow_redirects=False,
+        return post_instrument(year, rows, "manual")
+
+
+def post_instrument(year, rows, method):
+    content = instrument.encode(rows)
+    idx = log("instrument", "pending", year, rows=rows, method=method)
+    status = "unknown"
+    try:
+        res = httpx.post(
+            instrument.URL,
+            content=content,
+            headers={"Content-Type": "text/csv"},
+            timeout=30,
+            follow_redirects=False,
+        )
+        response = str(res.status_code) + " " + res.text[:1500]
+        if confirmed_receipt(response, len(rows)):
+            status = "ok"
+        elif 400 <= res.status_code < 500 and res.status_code not in (408, 409):
+            status = "failed"
+    except httpx.HTTPError as exc:
+        response = type(exc).__name__
+    with db.begin() as c:
+        c.execute(
+            logs.update()
+            .where(logs.c.id == idx)
+            .values(
+                status=status, data=dict(rows=rows, response=response, method=method)
             )
-            response = str(res.status_code) + " " + res.text[:1500]
-            if confirmed_receipt(response, len(rows)):
-                status = "ok"
-            elif 400 <= res.status_code < 500 and res.status_code not in (408, 409):
-                status = "failed"
-        except httpx.HTTPError as exc:
-            response = type(exc).__name__
-        with db.begin() as c:
-            c.execute(
-                logs.update()
-                .where(logs.c.id == idx)
-                .values(status=status, data=dict(rows=rows, response=response))
-            )
-        return dict(status=status, response=response)
+        )
+    return dict(status=status, response=response)
+
+
+@app.post("/api/instrument/schedule", dependencies=auth)
+def save_instrument_schedule(year: int, plan: instrument.DeliverySchedule):
+    with exclusive():
+        t = now()
+        if not 2569 <= year <= instrument.fiscal(t.date()):
+            raise HTTPException(422, "ปีงบประมาณไม่ถูกต้อง")
+        code = config().code
+        if plan.enabled and (not sending_enabled() or not code or code == "00000"):
+            raise HTTPException(409, "ตรวจรหัสโรงพยาบาลและสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
+        schedules = get(settings, "instrument_schedules", {})
+        item = dict(
+            **plan.model_dump(),
+            code=code,
+            next_run=plan.following(t).isoformat() if plan.enabled else None,
+        )
+        schedules[str(year)] = item
+        put(settings, "instrument_schedules", schedules)
+        log("instrument_schedule", "updated", year, **item)
+        return "บันทึกตารางส่งอุปกรณ์ปีงบ " + str(year) + " แล้ว"
+
+
+def instrument_tick():
+    if not sending_enabled() or lock.locked():
+        return
+    with exclusive():
+        plans = get(settings, "instrument_schedules", {})
+        for key, entry in plans.items():
+            t = now()
+            if not entry["enabled"] or datetime.fromisoformat(entry["next_run"]) > t:
+                continue
+            year = int(key)
+            plan = instrument.DeliverySchedule.model_validate(entry)
+            entry["next_run"] = plan.following(t).isoformat()
+            put(settings, "instrument_schedules", plans)
+            try:
+                code = config().code
+                if code != entry["code"]:
+                    log(
+                        "instrument_run",
+                        "blocked",
+                        year,
+                        reason="รหัสโรงพยาบาลเปลี่ยน กรุณาตั้งเวลาใหม่",
+                    )
+                    continue
+                previous = instrument_logs(year)
+                if previous and previous[0]["status"] in ("pending", "unknown"):
+                    log("instrument_run", "blocked", year, reason="รอยืนยันผลส่งครั้งก่อน")
+                    continue
+                rows, errors = instrument.validate(
+                    instrument.read(connection(), year, t.date()), year, code
+                )
+                if errors:
+                    log("instrument_run", "blocked", year, reason=" · ".join(errors))
+                    continue
+                if (
+                    previous
+                    and previous[0]["status"] == "ok"
+                    and previous[0]["data"]["rows"] == rows
+                ):
+                    log("instrument_run", "skipped", year, reason="ยอดไม่เปลี่ยนแปลง")
+                    continue
+                result = post_instrument(year, rows, "auto")
+                log(
+                    "instrument_run",
+                    result["status"],
+                    year,
+                    reason=f"{len(rows)} รายการ",
+                )
+            except Exception as exc:
+                log(
+                    "instrument_run",
+                    "failed",
+                    year,
+                    reason="ตรวจสอบการเชื่อมต่อและการดึงข้อมูล " + type(exc).__name__,
+                )
 
 
 @app.post("/api/database", dependencies=auth)
@@ -899,6 +1002,7 @@ def database(body: dict, save: bool = False):
             with db.begin() as c:
                 for key, val in [
                     ("xe4", entry),
+                    ("instrument_schedules", {}),
                     ("config", s.model_dump()),
                     ("clock", {}),
                 ]:
@@ -1014,16 +1118,34 @@ def edit_sql(
         }
 
 
+@app.post("/api/submissions/schedule", dependencies=auth)
+def save_opd_schedule(auto: bool, send: Schedule):
+    with exclusive():
+        s = config()
+        if auto and (
+            not sending_enabled()
+            or not s.code
+            or s.code == "00000"
+            or not any(d.submit for d in s.departments)
+        ):
+            raise HTTPException(409, "ตรวจรหัสโรงพยาบาล แผนก และสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
+        s.auto = auto
+        s.send = send
+        put(settings, "config", s.model_dump())
+        log("opd_schedule", "updated", auto=auto, send=send.model_dump())
+        return "บันทึกตารางส่งเวลารอคอยแล้ว"
+
+
 @app.post("/api/settings", dependencies=auth)
 def save(s: Settings):
-    if s.auto and (
-        not sending_enabled()
-        or not s.code
-        or s.code == "00000"
-        or not any(d.submit for d in s.departments)
-    ):
-        raise HTTPException(409, "ตรวจรหัสโรงพยาบาล แผนก และสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
     with exclusive():
+        existing = config()
+        s.auto = existing.auto
+        s.send = existing.send
+        if s.auto and (
+            not s.code or s.code == "00000" or not any(d.submit for d in s.departments)
+        ):
+            raise HTTPException(409, "ปิดส่งอัตโนมัติในหน้าส่งเวลารอคอยก่อนเปลี่ยนการตั้งค่านี้")
         if not DEMO:
 
             def identity(items):

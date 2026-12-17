@@ -874,6 +874,202 @@ function SqlEditor({ run, M, demo }) {
     </article>
   );
 }
+function WorkTime({ k, cfg, set }) {
+  return (
+    <div className="row">
+      <b>{k === "send" ? "ส่งข้อมูลเมื่อวาน" : "ดึงข้อมูลวันนี้"}</b>
+      <select
+        value={cfg[k].minutes ? "interval" : "time"}
+        onChange={(e) =>
+          set({
+            [k]: {
+              ...cfg[k],
+              minutes: e.target.value === "time" ? 0 : 15,
+            },
+          })
+        }
+      >
+        <option value="interval">ทุกระยะ (นาที)</option>
+        <option value="time">ทุกวันเวลา</option>
+      </select>
+      {cfg[k].minutes !== 0 ? (
+        <input
+          type="number"
+          required
+          min={1}
+          max={1440}
+          value={cfg[k].minutes || ""}
+          onChange={(e) =>
+            set({
+              [k]: {
+                ...cfg[k],
+                minutes: e.target.value ? +e.target.value : null,
+              },
+            })
+          }
+        />
+      ) : (
+        <input
+          required
+          type="time"
+          value={cfg[k].at}
+          onChange={(e) => set({ [k]: { ...cfg[k], at: e.target.value } })}
+        />
+      )}
+    </div>
+  );
+}
+
+function nextSchedule(plan) {
+  const d = new Date(Date.now() + 7 * 3600000);
+  const [hours, minutes] = plan.at.split(":").map(Number);
+  if (!plan.at) return "—";
+  for (let i = 0; i < 33; i++) {
+    const dt = new Date(
+      Date.UTC(
+        d.getUTCFullYear(),
+        d.getUTCMonth(),
+        d.getUTCDate() + i,
+        hours,
+        minutes,
+      ),
+    );
+    const last = new Date(
+      Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0),
+    ).getUTCDate();
+    if (
+      dt > d &&
+      (plan.frequency === "weekly"
+        ? (dt.getUTCDay() + 6) % 7 === plan.weekday
+        : dt.getUTCDate() === Math.min(last, plan.monthday))
+    )
+      return when(new Date(dt.getTime() - 7 * 3600000));
+  }
+  return "—";
+}
+
+function InstrumentSchedule({ d, run, load, live, M }) {
+  const [plan, change] = useState(d.schedule);
+  const update = (patch) => change({ ...plan, ...patch });
+  const dirty = JSON.stringify(plan) !== JSON.stringify(d.schedule);
+  return (
+    <article>
+      <h2>ตั้งเวลาส่งอุปกรณ์ · ปีงบ {d.year}</h2>
+      <p>
+        ปีงบที่เปิดส่งอยู่ {d.enabled_years.join(", ") || "ไม่มี"} ·
+        ส่งยอดสะสมทั้งปีเฉพาะเมื่อข้อมูลเปลี่ยน
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            if (
+              plan.enabled &&
+              !confirm(
+                "เปิดส่งข้อมูลอุปกรณ์แทนที่ทั้งปีงบ " +
+                  d.year +
+                  " อัตโนมัติ เริ่ม " +
+                  nextSchedule(plan) +
+                  "?",
+              )
+            )
+              return;
+            const message = await api(
+              "instrument/schedule?year=" + d.year,
+              plan,
+            );
+            await load(d.year);
+            M(message);
+          });
+        }}
+      >
+        <div className="row">
+          <label>
+            <input
+              type="checkbox"
+              checked={plan.enabled}
+              disabled={!live && !plan.enabled}
+              onChange={(e) => update({ enabled: e.target.checked })}
+            />{" "}
+            เปิดส่งอัตโนมัติ
+          </label>
+          <select
+            aria-label="ความถี่ส่งอุปกรณ์"
+            value={plan.frequency}
+            onChange={(e) => update({ frequency: e.target.value })}
+          >
+            <option value="weekly">รายสัปดาห์</option>
+            <option value="monthly">รายเดือน</option>
+          </select>
+          {plan.frequency === "weekly" ? (
+            <select
+              aria-label="วันส่งอุปกรณ์"
+              value={plan.weekday}
+              onChange={(e) => update({ weekday: +e.target.value })}
+            >
+              {["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"].map(
+                (n, i) => (
+                  <option key={n} value={i}>
+                    ทุกวัน{n}
+                  </option>
+                ),
+              )}
+            </select>
+          ) : (
+            <select
+              aria-label="วันที่ส่งอุปกรณ์"
+              value={plan.monthday}
+              onChange={(e) => update({ monthday: +e.target.value })}
+            >
+              {Array.from({ length: 31 }, (_, i) => (
+                <option key={i} value={i + 1}>
+                  ทุกวันที่ {i + 1}
+                </option>
+              ))}
+            </select>
+          )}
+          <label>
+            เวลาไทย{" "}
+            <input
+              required
+              type="time"
+              value={plan.at}
+              onChange={(e) => update({ at: e.target.value })}
+            />
+          </label>
+          <button className="primary" disabled={!dirty}>
+            บันทึกเวลาส่งอุปกรณ์
+          </button>
+        </div>
+        {plan.frequency === "monthly" && plan.monthday > 28 && (
+          <p>เดือนที่ไม่มีวันที่เลือก จะส่งวันสุดท้ายของเดือน</p>
+        )}
+        <small>
+          {dirty ? "ยังไม่ได้บันทึก · " : ""}
+          {plan.enabled
+            ? live
+              ? "รอบถัดไป " + (dirty ? nextSchedule(plan) : when(plan.next_run))
+              : "เซิร์ฟเวอร์ปิดส่งจริง"
+            : "ปิดส่งอัตโนมัติ"}
+        </small>
+      </form>
+      {d.runs.length > 0 && (
+        <details>
+          <summary>
+            ประวัติส่งอัตโนมัติ · ล่าสุด {when(d.runs[0].at)} ·{" "}
+            {status[d.runs[0].status]}
+          </summary>
+          {d.runs.map((x) => (
+            <p key={x.id}>
+              {when(x.at)} · {status[x.status]} · {x.data.reason}
+            </p>
+          ))}
+        </details>
+      )}
+    </article>
+  );
+}
+
 function Instruments({ run, live, demo, M }) {
   const [d, D] = useState<any>();
   const load = async (year = 0) => {
@@ -886,25 +1082,32 @@ function Instruments({ run, live, demo, M }) {
   const total = d.rows?.find((r) => r.billcode === "ALL" && r.fund === "ALL");
   return (
     <>
+      <div className="row">
+        {" "}
+        <label>
+          ปีงบประมาณ พ.ศ.{" "}
+          <select
+            aria-label="ปีงบอุปกรณ์"
+            value={d.year}
+            onChange={(e) => run(() => load(Number(e.target.value)))}
+          >
+            {Array.from({ length: d.current - 2568 }, (_, i) => (
+              <option key={i}>{d.current - i}</option>
+            ))}
+          </select>
+        </label>
+        <span>
+          {dateText(d.start)} – {dateText(d.end)}
+        </span>
+      </div>{" "}
+      <InstrumentSchedule
+        key={d.year + JSON.stringify(d.schedule)}
+        {...{ d, run, load, live, M }}
+      />
       <article className="instrument">
         <h2>ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.</h2>
         <p className="notice">จังหวัดจะแทนที่ข้อมูลทั้งปีงบที่เลือก ตรวจยอดก่อนส่งทุกครั้ง</p>
         <div className="row">
-          <label>
-            ปีงบประมาณ พ.ศ.{" "}
-            <select
-              aria-label="ปีงบอุปกรณ์"
-              value={d.year}
-              onChange={(e) => run(() => load(Number(e.target.value)))}
-            >
-              {Array.from({ length: d.current - 2568 }, (_, i) => (
-                <option key={i}>{d.current - i}</option>
-              ))}
-            </select>
-          </label>
-          <span>
-            {dateText(d.start)} – {dateText(d.end)}
-          </span>
           <button
             className="primary"
             disabled={demo}
@@ -1352,62 +1555,7 @@ function Admin() {
                   </article>
                   <article>
                     <h2>ตารางทำงาน · เวลาไทย</h2>
-                    {["refresh", "send"].map((k, i) => (
-                      <div className="row" key={k}>
-                        <b>{i ? "ส่งข้อมูลเมื่อวาน" : "ดึงข้อมูลวันนี้"}</b>
-                        <select
-                          value={cfg[k].minutes ? "interval" : "time"}
-                          onChange={(e) =>
-                            set({
-                              [k]: {
-                                ...cfg[k],
-                                minutes: e.target.value === "time" ? 0 : 15,
-                              },
-                            })
-                          }
-                        >
-                          <option value="interval">ทุกระยะ (นาที)</option>
-                          <option value="time">ทุกวันเวลา</option>
-                        </select>
-                        {cfg[k].minutes !== 0 ? (
-                          <input
-                            type="number"
-                            required
-                            min={1}
-                            max={1440}
-                            value={cfg[k].minutes || ""}
-                            onChange={(e) =>
-                              set({
-                                [k]: {
-                                  ...cfg[k],
-                                  minutes: e.target.value
-                                    ? +e.target.value
-                                    : null,
-                                },
-                              })
-                            }
-                          />
-                        ) : (
-                          <input
-                            required
-                            type="time"
-                            value={cfg[k].at}
-                            onChange={(e) =>
-                              set({ [k]: { ...cfg[k], at: e.target.value } })
-                            }
-                          />
-                        )}
-                      </div>
-                    ))}
-                    <label>
-                      <input
-                        type="checkbox"
-                        disabled={!d.live}
-                        checked={cfg.auto}
-                        onChange={(e) => set({ auto: e.target.checked })}
-                      />{" "}
-                      ส่งอัตโนมัติ (ส่งยอดเมื่อวานตามเวลาที่ตั้งไว้โดยไม่ต้องกดอนุมัติรายวัน)
-                    </label>
+                    <WorkTime k="refresh" cfg={cfg} set={set} />
                   </article>
                   <button className="primary">บันทึกการตั้งค่า</button>
                 </form>
@@ -1469,14 +1617,52 @@ function Admin() {
               <>
                 {path.endsWith("submissions") ? (
                   <article>
+                    <h2>ตั้งเวลาส่งข้อมูลเวลารอคอย · เวลาไทย</h2>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        run(async () => {
+                          if (
+                            cfg.auto &&
+                            !confirm(
+                              "ยืนยันส่งข้อมูลเวลารอคอยของเมื่อวานอัตโนมัติตามรอบที่ตั้งไว้?",
+                            )
+                          )
+                            return;
+                          M(
+                            await api(
+                              "submissions/schedule?auto=" + cfg.auto,
+                              cfg.send,
+                            ),
+                          );
+                          await load();
+                        });
+                      }}
+                    >
+                      <WorkTime k="send" cfg={cfg} set={set} />
+                      <div className="row">
+                        <label>
+                          <input
+                            type="checkbox"
+                            disabled={!d.live}
+                            checked={cfg.auto}
+                            onChange={(e) => set({ auto: e.target.checked })}
+                          />{" "}
+                          เปิดส่งอัตโนมัติ
+                        </label>
+                        <button className="primary">
+                          บันทึกเวลาส่งข้อมูลเวลารอคอย
+                        </button>
+                      </div>
+                    </form>
                     <h2>Digital Board สสจ.พิษณุโลก</h2>
                     <p>
                       {!d.live && "เซิร์ฟเวอร์ปิดการส่ง • "}
                       อัตโนมัติ{" "}
-                      {cfg.auto
-                        ? cfg.send.minutes
-                          ? "ทุก " + cfg.send.minutes + " นาที"
-                          : cfg.send.at + " น."
+                      {d.config.auto
+                        ? d.config.send.minutes
+                          ? "ทุก " + d.config.send.minutes + " นาที"
+                          : d.config.send.at + " น."
                         : "ปิด"}
                     </p>
                     <div className="row">
