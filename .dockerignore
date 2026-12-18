@@ -13,3 +13,6 @@
 !tsconfig.json
 !web.tsx
 !style.css
+
+!reports.tsx
+!reports.py

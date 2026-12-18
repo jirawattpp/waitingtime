@@ -769,3 +769,137 @@ def test_instrument_timer(client, monkeypatch):
         assert client.post(
             url, json={**plan, "enabled": False}, headers=headers
         ).is_success
+
+
+def test_report_contract():
+    import reports as r
+    from engine import sql_parts, query, version, check_query
+
+    old = sql_parts()
+    whole = {"sql": query(old)}
+    check_query(whole)
+    assert version(whole) == version(old)
+    for url in (
+        "http://datacenter.plkhealth.go.th/a",
+        r.ROOT + "../a",
+        r.ROOT + "a?key=x",
+        "https://datacenter.plkhealth.go.th.example.com/a",
+    ):
+        with pytest.raises(ValueError):
+            r.Report(name="x", url=url)
+    for sql in (
+        "select hn from ovst",
+        "SELECT count(*) FROM ovst; DELETE FROM ovst",
+        "SELECT count(*) INTO OUTFILE 'x' FROM ovst",
+        "SELECT count(*) FROM ovst WHERE vstdate=':start_date'",
+    ):
+        with pytest.raises(ValueError):
+            r.statement(sql)
+    assert r.statement(r.GEAR).count("%(start_date)s") == 2
+    with pytest.raises(ValueError):
+        r.validate([dict(hn="1", total=1)], [], "11256")
+    report = r.Report(
+        name="x",
+        url=r.OPD,
+        frequency="monthly",
+        monthday=31,
+        clock="09:00",
+        period="previous",
+    )
+    assert report.following(datetime(2026, 2, 2)) == datetime(2026, 2, 28, 9)
+    assert report.bounds(datetime(2026, 3, 10).date(), "11256")["end_date"].day == 28
+    report.frequency = "weekly"
+    assert report.following(datetime(2026, 2, 2, 10)) == datetime(2026, 2, 9, 9)
+    report.delete_url = r.instrument.URL
+    with pytest.raises(ValueError):
+        report.deletion(report.bounds(day, "11256"), "")
+    with patch.object(httpx, "post") as post:
+        report.wire = "wrapped"
+        r.post(report, [dict(total=2)], {})
+        assert post.call_args.kwargs["json"] == {"rows": [{"total": 2}]}
+        assert not post.call_args.kwargs["follow_redirects"]
+
+
+def test_custom_report(client, monkeypatch):
+    import reports
+
+    with TestClient(m.app) as anon:
+        assert anon.get("/api/reports").status_code == 401
+    client.post("/api/login", headers=headers, json={"password": m.password})
+    monkeypatch.setattr(m, "DEMO", False)
+    monkeypatch.setenv("ALLOW_LIVE", "yes")
+    monkeypatch.setattr(m, "config", lambda: Settings(code="11256"))
+    monkeypatch.setattr(m, "connection", lambda: None)
+    monkeypatch.setattr(reports, "read", lambda *args: [dict(total=12)])
+
+    def post(path="", **data):
+        return client.post("/api/reports" + path, headers=headers, json=data)
+
+    base = client.get("/api/reports").json()
+    assert {"opd", "instrument"} <= {x["id"] for x in base}
+    spec = dict(
+        name="demo",
+        url=reports.ROOT + "example/data",
+        delete_url=reports.instrument.URL,
+        sql="select count(*) as total from ovst",
+        auth="key",
+        auto=True,
+        scope="fiscal",
+    )
+    copy = post("?imported=true", spec=spec, secret="fake").json()
+    assert not m.definition(copy).enabled and not m.get(m.catalog, copy)["secret"]
+    k = post(spec=spec, secret="fake").json()
+    assert not m.definition(k).auto and "fake" not in client.get("/api/reports").text
+
+    def action(a, **data):
+        return post("/" + k + "/" + a, **data)
+
+    assert action("send").status_code == 409
+    preview = action("preview").json()
+    assert preview["columns"][0]["name"] == "total"
+    spec["columns"] = preview["columns"]
+    post("?key=" + k, spec=spec)
+    assert action("send", token=preview["token"]).status_code == 409
+    assert post("?key=" + k, spec=spec).status_code == 409
+    preview = action("preview").json()
+    with patch.object(
+        httpx,
+        "post",
+        return_value=httpx.Response(200, json={"ok": True, "saved": 1, "rejected": []}),
+    ) as send:
+        assert action("send", token=preview["token"]).json() == "ok"
+        assert send.call_args.kwargs["headers"]["X-API-Key"] == "fake"
+        assert (
+            action("send", token=action("preview").json()["token"]).json() == "skipped"
+        )
+        assert post("?key=" + k, spec=spec).json() == k
+        entry = m.get(m.catalog, k)
+        assert entry["spec"]["auto"]
+        entry["next"] = (m.now() - timedelta(hours=1)).isoformat()
+        m.put(m.catalog, k, entry)
+        m.report_tick()
+        assert send.call_count == 1
+        assert m.report_history(k)[0]["data"]["method"] == "auto"
+        send.side_effect = httpx.ReadTimeout("timeout")
+        monkeypatch.setattr(reports, "read", lambda *args: [dict(total=14)])
+        assert (
+            action("send", token=action("preview").json()["token"]).json() == "unknown"
+        )
+        assert (
+            action("send", token=action("preview").json()["token"]).json() == "skipped"
+        )
+        assert send.call_count == 2
+    with patch.object(
+        httpx, "delete", return_value=httpx.Response(200, json={"ok": True})
+    ) as delete:
+        assert action("scope").status_code == 422
+        token = action("scope", year=2569).json()["token"]
+        assert (
+            action("delete", token=token, year=2569, confirm="wrong").status_code == 409
+        )
+        assert not delete.called
+        token = action("scope", year=2569).json()["token"]
+        assert action("delete", token=token, year=2569, confirm="demo").json() == "ok"
+        assert delete.call_args.kwargs["params"] == dict(
+            hospcode="11256", fiscal_year=2569
+        )

@@ -176,6 +176,13 @@ try {
   await other.close();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(addr + "/admin");
+  await page.getByText("ส่งข้อมูล สสจ.", {exact:true}).click();
+  await page.getByText("＋ เพิ่มรายงาน").click();
+  await page.getByLabel("ชื่อรายงาน").fill("ตัวอย่าง");
+  await page.getByLabel("URL ส่งข้อมูล").fill("https://datacenter.plkhealth.go.th/sample/api/data");
+  await page.getByLabel("SQL รายงาน").fill("SELECT count(*) as total FROM ovst");
+  await page.getByText("บันทึกรายงาน",{exact:true}).click();
+  await page.getByText(/บันทึกแล้ว · ส่งอัตโนมัติ/).waitFor();
   await page.getByText("ส่งอุปกรณ์ สสจ.", { exact: true }).click();
   await page.getByLabel("ปีงบอุปกรณ์").selectOption("2569");
   await page.getByText(/ตั้งเวลาส่งอุปกรณ์ · ปีงบ 2569/).waitFor();
@@ -194,7 +201,7 @@ try {
   const sql = page.getByLabel("SQL", { exact: true });
   assert((await sql.inputValue()).includes("opdscreen_bp"));
   await sql.fill("changed");
-  await page.getByText("ยกเลิกการแก้ส่วนนี้").click();
+  await page.getByText("ยกเลิกการแก้ไข").click();
   assert((await sql.inputValue()).includes("opdscreen_bp"));
   await page.getByText("ส่งข้อมูลเวลารอคอย", { exact: true }).click();
   await page.getByText("บันทึกเวลาส่งข้อมูลเวลารอคอย").click();

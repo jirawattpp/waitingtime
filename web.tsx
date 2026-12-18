@@ -1,3 +1,4 @@
+import { Reports } from "./reports";
 import React, { useEffect, useRef, useState } from "react";
 import { Flow } from "./flow";
 import { createRoot } from "react-dom/client";
@@ -718,7 +719,7 @@ const labels = {
 function SqlEditor({ run, M, demo }) {
   const [doc, D] = useState<any>(),
     [parts, P] = useState<any>(),
-    [section, S] = useState("screening"),
+    section = "sql",
     [day, Y] = useState(iso(-1)),
     [result, R] = useState<any>();
   function change(p) {
@@ -729,6 +730,8 @@ function SqlEditor({ run, M, demo }) {
   async function loadSql() {
     const x = await api("sql");
     D(x);
+    x.parts = { sql: x.whole };
+    x.defaults = { sql: x.original };
     P(x.parts);
     R(null);
   }
@@ -740,41 +743,24 @@ function SqlEditor({ run, M, demo }) {
   return (
     <article className="sqlEditor">
       <h2>SQL สำหรับ HOSxP XE4</h2>
-      <p>
-        เวอร์ชัน {doc.base} · ใช้ร่วมกันทั้ง Dashboard และ สสจ.
-        แก้ทีละส่วนแล้วตรวจทั้งชุดก่อนบันทึก
-      </p>
+      <p>เวอร์ชัน {doc.base} · ใช้ร่วมกันทั้ง Dashboard และ สสจ. ตรวจทั้งชุดก่อนบันทึก</p>
       <p>
         คงตัวแปร %(day)s และ %(deps)s รวมถึงชื่อคอลัมน์ผลลัพธ์ ระบบจัดกลุ่ม A1–W4 จาก
         registered, appointed และ investigated ใน Python
       </p>
-      {["screening", "doctor_wait"].includes(section) && (
-        <p className="notice">
-          เวลาเริ่มนับรอพบแพทย์ (service_time.service1) ใช้เวลาแรกของแต่ละ Visit
-          เป็นจุดเริ่มคำนวณ จนถึงเวลาเริ่มตรวจของแพทย์ (OPD-DOCTOR)
-        </p>
-      )}
       <div className="row">
-        <label>
-          ส่วนที่แก้ไข
-          <select value={section} onChange={(e) => S(e.target.value)}>
-            {Object.keys(doc.defaults).map((k) => (
-              <option key={k} value={k}>
-                {labels[k] || k}
-                {parts[k] !== doc.parts[k] ? " • แก้ไข" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+        <button onClick={() => change(doc.parts)}>ยกเลิกการแก้ไข</button>
         <button
-          onClick={() => change({ ...parts, [section]: doc.parts[section] })}
+          onClick={() =>
+            run(async () => {
+              await navigator.clipboard.writeText(
+                "ปรับ SQL MariaDB 10.10 คง %(day)s และ %(deps)s อย่างละหนึ่งจุด ใช้ WITH ชุดเดียว คงทุก alias ไม่เพิ่มข้อมูลส่วนบุคคล",
+              );
+              M("คัดลอกแล้ว");
+            })
+          }
         >
-          ยกเลิกการแก้ส่วนนี้
-        </button>
-        <button
-          onClick={() => change({ ...parts, [section]: doc.defaults[section] })}
-        >
-          คืนค่าเริ่มต้นส่วนนี้
+          คัดลอกคำแนะนำสำหรับ AI
         </button>
       </div>
       <textarea
@@ -798,7 +784,7 @@ function SqlEditor({ run, M, demo }) {
         <div className="row">
           <button onClick={() => change(doc.defaults)}>ต้นฉบับทั้งหมด</button>
           {doc.history.map((h, i) => (
-            <button key={i} onClick={() => change(h.parts)}>
+            <button key={i} onClick={() => change({ sql: h.whole })}>
               {h.version} · {new Date(h.time).toLocaleString("th-TH")}
             </button>
           ))}
@@ -1267,6 +1253,20 @@ function Instruments({ run, live, demo, M }) {
   );
 }
 function Admin() {
+  const [path, route] = useState(location.pathname);
+  function go(url, push = true) {
+    if (push) window.history.pushState({}, "", url);
+    route(url);
+    P(null);
+    M("");
+    run(load);
+  }
+  useEffect(() => {
+    const back = () => go(location.pathname, false);
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+
   const [a, A] = useState(iso(-7)),
     [b, B] = useState(iso(-1)),
     [day, Y] = useState(iso(-1)),
@@ -1303,21 +1303,31 @@ function Admin() {
         <nav className="row">
           {[
             ["", "ภาพรวมและประมวลผล"],
-            ["/submissions", "ส่งข้อมูลเวลารอคอย"],
-            ["/instrument", "ส่งอุปกรณ์ สสจ."],
+            ["/reports", "ส่งข้อมูล สสจ."],
+            ["/submissions", d?.report_names?.opd],
+            ["/instrument", d?.report_names?.instrument],
             ["/database", "ฐานข้อมูล HOSxP"],
             ["/sql", "แก้ไข SQL"],
             ["/flow", "จับคู่แผนก"],
             ["/settings", "ตั้งค่าระบบ"],
-          ].map(([link, title]) => (
-            <a
-              key={link}
-              className={path === "/admin" + link ? "primary" : ""}
-              href={"/admin" + link}
-            >
-              {title}
-            </a>
-          ))}
+          ]
+            .filter(([, title]) => title)
+            .map(([link, title]) => (
+              <a
+                key={link}
+                className={path === "/admin" + link ? "primary" : ""}
+                aria-disabled={busy || !d}
+                href={"/admin" + link}
+                onClick={(e) => {
+                  if (link !== "/flow" && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault();
+                    if (!busy && d) go("/admin" + link);
+                  }
+                }}
+              >
+                {title}
+              </a>
+            ))}
         </nav>
         {(busy || msg) && (
           <p role="status" className="notice">
@@ -1325,8 +1335,10 @@ function Admin() {
           </p>
         )}
         {d && (
-          <fieldset disabled={busy}>
-            {path.endsWith("/instrument") ? (
+          <fieldset disabled={busy} key={path}>
+            {path.endsWith("/reports") ? (
+              <Reports {...{ api, run, go, M, live: d.live }} />
+            ) : path.endsWith("/instrument") ? (
               <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
             ) : path.endsWith("/sql") ? (
               <SqlEditor run={run} M={M} demo={d.demo} />

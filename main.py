@@ -1,3 +1,4 @@
+import reports
 import base64
 import instrument
 from flow import snapshot, Diagram, mapped
@@ -15,7 +16,7 @@ from datetime import date, datetime, timedelta
 
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -308,11 +309,11 @@ def send(day, s, token=None, *, method="manual"):
         raise HTTPException(409, "ข้อมูลเปลี่ยน กรุณาตรวจใหม่")
     if p["issues"] or p["previous"]:
         raise HTTPException(409, "ข้อมูลไม่พร้อม หรือเคยส่งแล้ว")
-    url = env(
-        "PROVINCE_API_URL", "https://datacenter.plkhealth.go.th/opd-wait/api/data"
-    )
+    r = definition("opd")
+    headers = headers_for("opd", r)
     if (
-        url != "https://datacenter.plkhealth.go.th/opd-wait/api/data"
+        not r.enabled
+        or env("PROVINCE_API_URL", reports.OPD) != reports.OPD
         or not sending_enabled()
         or s.code == "00000"
     ):
@@ -320,11 +321,15 @@ def send(day, s, token=None, *, method="manual"):
     idx = log("send", "pending", day, method=method, rows=p["rows"])
     status = "unknown"
     try:
-        res = httpx.post(url, json=p["rows"], timeout=20, follow_redirects=False)
-        response = str(res.status_code) + " " + res.text[:1500]
+        res = reports.post(r, p["rows"], headers)
+        response = (
+            str(res.status_code) + " " + res.text[:1500]
+            if r.auth == "none"
+            else str(res.status_code)
+        )
         if 400 <= res.status_code < 500 and res.status_code not in (408, 409):
             status = "failed"
-        if confirmed_receipt(response, len(p["rows"])):
+        if receipt(res, r, len(p["rows"])):
             status = "ok"
     except httpx.HTTPError as e:
         response = type(e).__name__
@@ -478,6 +483,9 @@ async def lifespan(app):
             coalesce=True,
             next_run_time=now(),
         )
+        scheduler.add_job(
+            report_tick, "interval", seconds=30, max_instances=1, coalesce=True
+        )
         scheduler.start()
     yield
     if scheduler.running:
@@ -512,6 +520,432 @@ def admin(request: Request):
 
 
 auth = [Depends(admin)]
+catalog = table("report_catalog")
+checks = {}
+
+
+def definitions():
+    entries = {
+        "opd": reports.Report(
+            name="ส่งข้อมูลเวลารอคอย",
+            icon="⏳",
+            source="opd",
+            scope="opd",
+            url=reports.OPD,
+        ),
+        "instrument": reports.Report(
+            name="ส่งอุปกรณ์ สสจ.",
+            icon="🩺",
+            order=1,
+            source="instrument",
+            scope="fiscal",
+            period="fiscal",
+            wire="csv",
+            sql=reports.GEAR,
+            url=instrument.URL,
+        ),
+    }
+    with db.connect() as c:
+        for k, v in c.execute(select(catalog)):
+            entries[k] = reports.Report(**v["spec"])
+    return entries
+
+
+def definition(key):
+    r = definitions().get(key)
+    if not r:
+        raise HTTPException(404)
+    return r
+
+
+def headers_for(key, r):
+    if r.auth == "none":
+        return {}
+    secret = get(catalog, key, {}).get("secret")
+    if not secret:
+        raise HTTPException(409, "กรอกกุญแจ API ก่อน")
+    value = cipher().decrypt(secret.encode()).decode()
+    return (
+        {"Authorization": "Bearer " + value}
+        if r.auth == "bearer"
+        else {"X-API-Key": value}
+    )
+
+
+def read_gear(cfg, year, d):
+    r = definition("instrument")
+    if r.sql == reports.GEAR.strip():
+        return instrument.read(cfg, year, d)
+    return reports.read(
+        cfg,
+        r.sql,
+        reports.Report(name="gear", url=r.url, period="fixed", year=year).bounds(
+            d, config().code
+        ),
+    )
+
+
+def receipt(res, r, n):
+    if r.success:
+        return reports.accepted(res, r.success, n)
+    return confirmed_receipt(str(res.status_code) + " " + res.text, n)
+
+
+@app.get("/api/reports", dependencies=auth)
+def report_list():
+    items = []
+    for k, r in definitions().items():
+        saved = get(catalog, k, {})
+        items.append(
+            dict(
+                id=k,
+                spec=r.model_dump(),
+                has_key=bool(saved.get("secret")),
+                next=saved.get("next"),
+                verified=bool(saved.get("verified")),
+            )
+        )
+    return sorted(items, key=lambda x: x["spec"]["order"])
+
+
+@app.post("/api/reports", dependencies=auth)
+def save_report(
+    spec: reports.Report, key: str = "", secret: str = Body(""), imported: bool = False
+):
+    with exclusive():
+        old = definition(key) if key else None
+        if imported and old:
+            raise HTTPException(409)
+        key = key or secrets.token_hex(8)
+        saved = get(catalog, key, {})
+        if old and old.source != spec.source:
+            raise HTTPException(409)
+        if spec.source == "instrument" and spec.period not in ("fixed", "fiscal"):
+            raise HTTPException(422, "เลือกข้อมูลทั้งปีงบประมาณ")
+        if spec.source == "opd" and spec.period not in ("today", "yesterday", "range"):
+            raise HTTPException(422, "เลือกวันเดียวสำหรับ OPD")
+        if spec.source == "opd":
+            spec.sql = ""
+        else:
+            try:
+                reports.statement(spec.sql)
+            except ValueError:
+                raise HTTPException(
+                    422, "ใช้ SELECT หรือ WITH สรุปผลชุดเดียว ตรวจตัวแปรและตัด ; ออก"
+                )
+        if key in ("opd", "instrument"):
+            spec.auto = False
+            if spec.scope != old.scope:
+                raise HTTPException(422)
+        if imported:
+            spec.enabled = False
+        if imported or not spec.enabled or not old:
+            spec.auto = False
+        changed = (
+            not old
+            or old.model_dump(
+                exclude={
+                    "auto",
+                    "order",
+                    "name",
+                    "icon",
+                    "frequency",
+                    "clock",
+                    "weekday",
+                    "monthday",
+                    "skip",
+                }
+            )
+            != spec.model_dump(
+                exclude={
+                    "auto",
+                    "order",
+                    "name",
+                    "icon",
+                    "frequency",
+                    "clock",
+                    "weekday",
+                    "monthday",
+                    "skip",
+                }
+            )
+            or bool(secret)
+        )
+        token = (
+            saved.get("secret")
+            if old
+            and old.auth == spec.auth
+            and old.url == spec.url
+            and old.delete_url == spec.delete_url
+            else None
+        )
+        if secret and not imported and spec.auth != "none":
+            if not secret.isascii() or not secret.isprintable() or len(secret) > 512:
+                raise HTTPException(422)
+            token = cipher().encrypt(secret.encode()).decode()
+        verified = not changed and saved.get("verified") == report_context()
+        if changed:
+            spec.auto = False
+        if spec.auto and (
+            not verified or not sending_enabled() or spec.auth != "none" and not token
+        ):
+            raise HTTPException(409, "ตรวจตัวอย่างและสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
+        if changed and key in ("opd", "instrument"):
+            reviews.clear()
+            instrument_previews.clear()
+            if key == "opd":
+                s = config()
+                s.auto = False
+                put(settings, "config", s.model_dump())
+            else:
+                plans = get(settings, "instrument_schedules", {})
+                for p in plans.values():
+                    p.update(enabled=False, next_run=None)
+                put(settings, "instrument_schedules", plans)
+        put(
+            catalog,
+            key,
+            dict(
+                spec=spec.model_dump(mode="json"),
+                secret=token,
+                verified=report_context() if verified else None,
+                next=spec.following(now()).isoformat() if spec.auto else None,
+            ),
+        )
+        checks.clear()
+        log("report", "updated", report=key, auto=spec.auto)
+        return key
+
+
+def report_context():
+    return hashlib.sha256(
+        json.dumps(
+            [config().code, get(settings, "xe4"), get(settings, "sql_active")],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+def extract(r, args):
+    if DEMO:
+        raise HTTPException(409, "ต้องเชื่อมต่อ XE4 ก่อน")
+    if r.source == "opd":
+        day = args["record_date"]
+        s = config()
+        if day != args["start_date"] or not calculate(day, s):
+            raise ValueError
+        p = preview(day, s)
+        if p["issues"]:
+            raise ValueError
+        return p["rows"], []
+    data = reports.read(connection(), r.sql, args)
+    if r.source == "instrument":
+        rows, errors = instrument.validate(data, args["fiscal_year"], args["hospcode"])
+        if errors:
+            raise ValueError
+        return rows, []
+    return reports.validate(data, r.columns, args["hospcode"])
+
+
+def deliver(key, r, args, rows, method):
+    headers = headers_for(key, r)
+    day = str(args["end_date"])
+    if (
+        not r.enabled
+        or not sending_enabled()
+        or not args["hospcode"]
+        or args["hospcode"] == "00000"
+        or not rows
+        or r.source == "sql"
+        and not r.columns
+    ):
+        raise HTTPException(409, "ตรวจการตั้งค่าและบันทึกฟิลด์ก่อนส่ง")
+    kind = "r-" + key
+    fingerprint = hashlib.sha256(
+        json.dumps([args, rows], sort_keys=True, default=str).encode()
+    ).hexdigest()
+    for x in history(
+        logs.c.kind == kind,
+        logs.c.day == day,
+        logs.c.status.in_(["unknown", "pending", "ok"]),
+        limit=None,
+    ):
+        if (
+            x["status"] != "ok"
+            or x["data"].get("digest") == fingerprint
+            and (method == "manual" or r.skip)
+        ):
+            return "skipped"
+    data = dict(
+        method=method, rows=rows, digest=fingerprint, start=str(args["start_date"])
+    )
+    idx = log(kind, "pending", day, **data)
+    status = "unknown"
+    try:
+        res = reports.post(r, rows, headers)
+        if receipt(res, r, len(rows)):
+            status = "ok"
+        elif 400 <= res.status_code < 500 and res.status_code not in (408, 409):
+            status = "failed"
+        data["response"] = str(res.status_code)
+        try:
+            obj = res.json()
+            if isinstance(obj, dict):
+                data["receipt"] = {
+                    k: v
+                    for k, v in obj.items()
+                    if k in ("saved", "ok", "success", r.success)
+                    and type(v) in (bool, int)
+                }
+        except ValueError:
+            pass
+    except httpx.HTTPError as e:
+        data["response"] = type(e).__name__
+    with db.begin() as c:
+        c.execute(
+            logs.update().where(logs.c.id == idx).values(status=status, data=data)
+        )
+    return status
+
+
+@app.get("/api/reports/{key}", dependencies=auth)
+def report_history(key: str):
+    definition(key)
+    return history(
+        logs.c.kind.in_(
+            [
+                "r-" + key,
+                "del-" + key,
+                {"opd": "send", "instrument": "instrument"}.get(key, "r-" + key),
+            ]
+        ),
+        limit=40,
+    )
+
+
+@app.post("/api/reports/{key}/{action}", dependencies=auth)
+def report_action(request: Request, key: str, action: str, body: dict):
+    with exclusive():
+        r = definition(key)
+        session = request.cookies["wt"]
+        entry = checks.pop(session, None)
+        try:
+            deleting = action in ("scope", "delete")
+            if deleting:
+                if r.scope == "fiscal":
+                    r.period = "fixed"
+                    r.year = int(body.get("year") or 0)
+                else:
+                    r.period = "range"
+                    r.start = date.fromisoformat(body.get("start", ""))
+                    r.end = date.fromisoformat(body.get("end", ""))
+                args = r.bounds(today(), config().code)
+                params = r.deletion(args, body.get("opd", ""))
+            else:
+                args = r.bounds(today(), config().code)
+            if not deleting and key in ("opd", "instrument"):
+                raise HTTPException(409, "ใช้หน้าส่งของรายงานนี้")
+            ctx = (key, deleting, args, report_context(), params if deleting else None)
+            if action in ("scope", "preview"):
+                rows, cols = ([], []) if deleting else extract(r, args)
+                token = secrets.token_hex(20)
+                checks[session] = (ctx, token, time.time() + 900, rows)
+                if not deleting and (r.columns or r.source != "sql"):
+                    saved = get(catalog, key)
+                    saved["verified"] = report_context()
+                    put(catalog, key, saved)
+                return dict(
+                    token=token,
+                    rows=rows,
+                    columns=cols,
+                    scope=params if deleting else args,
+                )
+            if (
+                not entry
+                or entry[0] != ctx
+                or entry[1] != body.get("token")
+                or entry[2] < time.time()
+            ):
+                raise HTTPException(409, "ตรวจตัวอย่างใหม่")
+            if action == "send":
+                return deliver(key, r, args, entry[3], "manual")
+            if (
+                action != "delete"
+                or body.get("confirm") != r.name
+                or not sending_enabled()
+                or not r.enabled
+            ):
+                raise HTTPException(409, "ตรวจสอบการยืนยัน")
+            if history(
+                logs.c.kind == "del-" + key,
+                logs.c.day == str(args["end_date"]),
+                logs.c.status.in_(["unknown", "pending"]),
+                limit=1,
+            ):
+                raise HTTPException(409, "ตรวจผลลบครั้งก่อนกับจังหวัดก่อนดำเนินการ")
+            headers = headers_for(key, r)
+            idx = log(
+                "del-" + key, "pending", args["end_date"], scope=params, method="manual"
+            )
+            status = "unknown"
+            try:
+                res = httpx.delete(
+                    r.delete_url,
+                    params=params,
+                    headers=headers,
+                    timeout=30,
+                    follow_redirects=False,
+                )
+                if reports.accepted(res, r.success or "ok", None):
+                    status = "ok"
+            except (ValueError, AttributeError, httpx.HTTPError):
+                pass
+            with db.begin() as c:
+                c.execute(logs.update().where(logs.c.id == idx).values(status=status))
+            return status
+        except (ValueError, TypeError, KeyError, MySQLError, ArithmeticError, OSError):
+            raise HTTPException(422, "ตรวจช่วงเวลา SQL ฟิลด์สรุป และสิทธิ์อ่าน XE4") from None
+
+
+def report_tick():
+    if not sending_enabled() or lock.locked():
+        return
+    with exclusive():
+        for key, r in definitions().items():
+            if not r.auto or not r.enabled:
+                continue
+            saved = get(catalog, key)
+            t = now()
+            if datetime.fromisoformat(saved["next"]) > t:
+                continue
+            if saved.get("verified") != report_context():
+                saved["spec"]["auto"] = False
+                saved["next"] = None
+                put(catalog, key, saved)
+                log(
+                    "r-" + key,
+                    "blocked",
+                    t.date(),
+                    method="auto",
+                    reason="configuration changed",
+                )
+                continue
+            saved["next"] = r.following(t).isoformat()
+            put(catalog, key, saved)
+            try:
+                args = r.bounds(t.date(), config().code)
+                rows, _ = extract(r, args)
+                status = deliver(key, r, args, rows, "auto")
+                if status == "skipped":
+                    log("r-" + key, status, args["end_date"], method="auto")
+            except Exception as e:
+                log(
+                    "r-" + key,
+                    "blocked",
+                    t.date(),
+                    method="auto",
+                    reason=type(e).__name__,
+                )
 
 
 def derive_password(value, salt):
@@ -730,6 +1164,11 @@ def overview(start: date, end: date):
     )
     return dict(
         config=config(),
+        report_names={
+            k: v.name
+            for k, v in definitions().items()
+            if k in ("opd", "instrument") and v.enabled
+        },
         demo=DEMO,
         live=sending_enabled(),
         logs=history(
@@ -763,7 +1202,9 @@ def instrument_info(year: int = 0):
         current=current,
         start=bounds["start"],
         end=bounds["stop"] - timedelta(days=1),
-        sql=instrument.query(year, day),
+        sql=instrument.query(year, day)
+        if definition("instrument").sql == reports.GEAR.strip()
+        else definition("instrument").sql,
         records=instrument_logs(year),
         schedule=get(settings, "instrument_schedules", {}).get(
             str(year), instrument.DeliverySchedule().model_dump()
@@ -791,9 +1232,16 @@ def instrument_preview(request: Request, year: int):
         day = today()
         try:
             rows, errors = instrument.validate(
-                instrument.read(connection(), year, day), year, code
+                read_gear(connection(), year, day), year, code
             )
-        except (MySQLError, ValueError, OSError, ArithmeticError) as exc:
+        except (
+            MySQLError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            ArithmeticError,
+        ) as exc:
             num = (
                 exc.args[0]
                 if isinstance(exc, MySQLError)
@@ -849,19 +1297,20 @@ def instrument_send(request: Request, year: int, body: dict):
 
 
 def post_instrument(year, rows, method):
-    content = instrument.encode(rows)
+    r = definition("instrument")
+    if not r.enabled:
+        raise HTTPException(409, "ปิดรายงานแล้ว")
+    headers = headers_for("instrument", r)
     idx = log("instrument", "pending", year, rows=rows, method=method)
     status = "unknown"
     try:
-        res = httpx.post(
-            instrument.URL,
-            content=content,
-            headers={"Content-Type": "text/csv"},
-            timeout=30,
-            follow_redirects=False,
+        res = reports.post(r, rows, headers)
+        response = (
+            str(res.status_code) + " " + res.text[:1500]
+            if r.auth == "none"
+            else str(res.status_code)
         )
-        response = str(res.status_code) + " " + res.text[:1500]
-        if confirmed_receipt(response, len(rows)):
+        if receipt(res, r, len(rows)):
             status = "ok"
         elif 400 <= res.status_code < 500 and res.status_code not in (408, 409):
             status = "failed"
@@ -885,7 +1334,12 @@ def save_instrument_schedule(year: int, plan: instrument.DeliverySchedule):
         if not 2569 <= year <= instrument.fiscal(t.date()):
             raise HTTPException(422, "ปีงบประมาณไม่ถูกต้อง")
         code = config().code
-        if plan.enabled and (not sending_enabled() or not code or code == "00000"):
+        if plan.enabled and (
+            not definition("instrument").enabled
+            or not sending_enabled()
+            or not code
+            or code == "00000"
+        ):
             raise HTTPException(409, "ตรวจรหัสโรงพยาบาลและสิทธิ์ส่งก่อนเปิดอัตโนมัติ")
         schedules = get(settings, "instrument_schedules", {})
         item = dict(
@@ -927,7 +1381,7 @@ def instrument_tick():
                     log("instrument_run", "blocked", year, reason="รอยืนยันผลส่งครั้งก่อน")
                     continue
                 rows, errors = instrument.validate(
-                    instrument.read(connection(), year, t.date()), year, code
+                    read_gear(connection(), year, t.date()), year, code
                 )
                 if errors:
                     log("instrument_run", "blocked", year, reason=" · ".join(errors))
@@ -1020,9 +1474,13 @@ def sql_editor():
     parts = get(settings, "sql_active") or defaults
     return {
         "parts": parts,
+        "whole": query(parts),
+        "original": query(defaults),
         "defaults": defaults,
         "base": version(parts),
-        "history": get(settings, "sql_history", []),
+        "history": [
+            dict(h, whole=query(h["parts"])) for h in get(settings, "sql_history", [])
+        ],
     }
 
 
@@ -1123,7 +1581,8 @@ def save_opd_schedule(auto: bool, send: Schedule):
     with exclusive():
         s = config()
         if auto and (
-            not sending_enabled()
+            not definition("opd").enabled
+            or not sending_enabled()
             or not s.code
             or s.code == "00000"
             or not any(d.submit for d in s.departments)
@@ -1201,7 +1660,9 @@ def reconcile(record: int, accepted: bool):
     with exclusive():
         entry = history(
             logs.c.id == record,
-            logs.c.kind.in_(["send", "instrument"]),
+            logs.c.kind.in_(["send", "instrument"])
+            | logs.c.kind.startswith("r-")
+            | logs.c.kind.startswith("del-"),
             logs.c.status.in_(["pending", "unknown"]),
             limit=1,
         )

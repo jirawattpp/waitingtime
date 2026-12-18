@@ -45,6 +45,8 @@ def sql_parts():
 
 
 def query(parts):
+    if set(parts) == {"sql"}:
+        return parts["sql"].rstrip() + "\n"
     return "".join(parts[k].rstrip() + "\n" for k in sql_parts())
 
 
@@ -53,7 +55,9 @@ def version(parts):
 
 
 def check_query(parts):
-    if set(parts) != set(sql_parts()) or any(not v.strip() for v in parts.values()):
+    if set(parts) not in (set(sql_parts()), {"sql"}) or any(
+        not v.strip() for v in parts.values()
+    ):
         raise ValueError
     sql = query(parts)
     text = re.sub(r"-- [^\n]*", "", sql)
