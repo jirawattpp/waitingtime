@@ -1,3 +1,4 @@
+import { version as appVersion } from "./version.json";
 import React, { useState, useEffect, useRef } from "react";
 import {
   ArrowLeft,
@@ -478,7 +479,7 @@ export function Flow() {
             ย้อนกลับ
           </a>
           <div className="brand">
-            ผังการไหลของผู้ป่วยนอก (OPD Workflow)<small>{data?.hospital}</small>
+            ผังการไหลของผู้ป่วยนอก (OPD Workflow)<small>{data?.hospital} · v{appVersion}</small>
           </div>
           {data?.demo && <strong>ข้อมูลจำลอง</strong>}
           <span className="space" />

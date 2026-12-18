@@ -1,3 +1,4 @@
+import { version as appVersion } from "./version.json";
 import { Reports } from "./reports";
 import React, { useEffect, useRef, useState } from "react";
 import { Flow } from "./flow";
@@ -66,7 +67,7 @@ function Header({ hospital = "โรงพยาบาลวังทอง", de
           <Hourglass size={36} />
           <div>
             {hospital}
-            <small>OPD Waiting Time</small>
+            <small>OPD Waiting Time · v{appVersion}</small>
           </div>
         </a>
         {demo && <strong>ข้อมูลจำลอง</strong>}

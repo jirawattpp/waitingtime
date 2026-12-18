@@ -69,6 +69,7 @@ headers = {"X-WT": "1"}
 
 
 def test_auth(client):
+    assert client.get("/health").json()["version"] == m.app.version == m.APP_VERSION
     assert client.get("/admin", follow_redirects=False).status_code == 307
     for k in ["admin", "preview"]:
         assert client.get("/api/" + k).status_code == 401

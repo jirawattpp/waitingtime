@@ -1,3 +1,4 @@
+from pathlib import Path
 import reports
 import base64
 import instrument
@@ -492,7 +493,16 @@ async def lifespan(app):
         scheduler.shutdown()
 
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+APP_VERSION = json.loads(
+    Path(__file__).with_name("version.json").read_text(encoding="utf8")
+)["version"]
+app = FastAPI(
+    version=APP_VERSION,
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 @app.exception_handler(RequestValidationError)
@@ -1706,7 +1716,7 @@ def rebuild(start: date, end: date):
 @app.get("/health")
 def health():
     get(settings, "mode")
-    return {"ok": True}
+    return {"ok": True, "version": APP_VERSION}
 
 
 @app.get("/")
