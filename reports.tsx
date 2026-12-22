@@ -30,7 +30,7 @@ const labels = {
   failed: "ไม่สำเร็จ",
   blocked: "ตรวจสอบการตั้งค่า",
 };
-export function Reports({ api, run, go, M, live }) {
+export function Reports({ api, run, go, M, live, initial = "" }) {
   const [items, L] = useState<any[]>([]),
     [s, S] = useState<any>(),
     [id, I] = useState(""),
@@ -48,7 +48,10 @@ export function Reports({ api, run, go, M, live }) {
     return list;
   }
   useEffect(() => {
-    run(load);
+    run(async () => {
+      const list = await load();
+      if (initial) await open(list.find((x) => x.id === initial));
+    });
   }, []);
   async function open(x?, imp = false) {
     I(x?.id || "");
@@ -219,6 +222,13 @@ export function Reports({ api, run, go, M, live }) {
                   เปิดหน้าส่ง
                 </button>
               )}
+              <button
+                onClick={() =>
+                  x.id === "opd" ? go("/admin/sql") : run(() => open(x))
+                }
+              >
+                SQL
+              </button>
               <button onClick={() => run(() => open(x))}>จัดการรายงาน</button>
               <button
                 onClick={() =>
@@ -308,6 +318,20 @@ export function Reports({ api, run, go, M, live }) {
       ) : (
         <>
           <h3>SQL สรุปผล</h3>
+          {s.source === "instrument" ? (
+            <p>
+              ฟิลด์สำคัญ · hospcode, fiscal_year, billcode, fund, person_count,
+              visit_count, qty, amount
+            </p>
+          ) : (
+            <p>
+              ฟิลด์บังคับ ·{" "}
+              {s.columns
+                .filter((c) => c.required)
+                .map((c) => c.name + (c.nullable ? " (ว่างได้)" : ""))
+                .join(", ") || "ดึงตัวอย่างเพื่อตรวจชื่อคอลัมน์"}
+            </p>
+          )}
           <p>
             :hospcode · :record_date · :start_date · :end_date · :fiscal_year
           </p>
@@ -327,7 +351,7 @@ export function Reports({ api, run, go, M, live }) {
           <textarea
             aria-label="SQL รายงาน"
             value={s.sql}
-            onChange={(e) => set({ sql: e.target.value, columns: [] })}
+            onChange={(e) => set({ sql: e.target.value })}
           />
           {s.columns.length > 0 && (
             <details open>

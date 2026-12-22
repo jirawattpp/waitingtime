@@ -1,3 +1,4 @@
+import Accident from "./accident";
 import { version as appVersion } from "./version.json";
 import { Reports } from "./reports";
 import React, { useEffect, useRef, useState } from "react";
@@ -746,6 +747,13 @@ function SqlEditor({ run, M, demo }) {
       <h2>SQL สำหรับ HOSxP XE4</h2>
       <p>เวอร์ชัน {doc.base} · ใช้ร่วมกันทั้ง Dashboard และ สสจ. ตรวจทั้งชุดก่อนบันทึก</p>
       <p>
+        <b>ผล SQL ตามลำดับ</b> dept, spclty_code, registered, elapsed_sec,
+        appointed, investigated, admitted, delivery, screen, doctor, drug
+        <br />
+        <b>ฟิลด์ส่งจังหวัด</b> hospcode, opd_code, opd_name, record_date,
+        patient_group, patient_count, avg_wait_screen, avg_wait_doctor,
+        avg_wait_drug
+        <br />
         คงตัวแปร %(day)s และ %(deps)s รวมถึงชื่อคอลัมน์ผลลัพธ์ ระบบจัดกลุ่ม A1–W4 จาก
         registered, appointed และ investigated ใน Python
       </p>
@@ -1307,6 +1315,7 @@ function Admin() {
             ["/reports", "ส่งข้อมูล สสจ."],
             ["/submissions", d?.report_names?.opd],
             ["/instrument", d?.report_names?.instrument],
+            ["/accident", "7 วันอันตราย"],
             ["/database", "ฐานข้อมูล HOSxP"],
             ["/sql", "แก้ไข SQL"],
             ["/flow", "จับคู่แผนก"],
@@ -1337,10 +1346,22 @@ function Admin() {
         )}
         {d && (
           <fieldset disabled={busy} key={path}>
-            {path.endsWith("/reports") ? (
+            {path.endsWith("/reports/instrument") ? (
+              <Reports
+                {...{ api, run, go, M, live: d.live }}
+                initial="instrument"
+              />
+            ) : path.endsWith("/reports") ? (
               <Reports {...{ api, run, go, M, live: d.live }} />
+            ) : path.endsWith("/accident") ? (
+              <Accident {...{ api, run, M, iso, live: d.live, demo: d.demo }} />
             ) : path.endsWith("/instrument") ? (
-              <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
+              <>
+                <button onClick={() => go("/admin/reports/instrument")}>
+                  SQL
+                </button>
+                <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
+              </>
             ) : path.endsWith("/sql") ? (
               <SqlEditor run={run} M={M} demo={d.demo} />
             ) : path.endsWith("database") ? (
@@ -1630,6 +1651,7 @@ function Admin() {
               <>
                 {path.endsWith("submissions") ? (
                   <article>
+                    <button onClick={() => go("/admin/sql")}>SQL</button>
                     <h2>ตั้งเวลาส่งข้อมูลเวลารอคอย · เวลาไทย</h2>
                     <form
                       onSubmit={(e) => {

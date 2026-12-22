@@ -183,6 +183,12 @@ try {
   await page.getByLabel("SQL รายงาน").fill("SELECT count(*) as total FROM ovst");
   await page.getByText("บันทึกรายงาน",{exact:true}).click();
   await page.getByText(/บันทึกแล้ว · ส่งอัตโนมัติ/).waitFor();
+  await page.getByText("7 วันอันตราย", {exact:true}).click();
+  await page.getByPlaceholder("กรอก Token").fill("fake-ui-only");
+  await page.getByText("บันทึกการตั้งค่า",{exact:true}).click();
+  await page.getByPlaceholder("****",{exact:true}).waitFor();
+  await page.getByText("SQL",{exact:true}).click();
+  await page.getByLabel("SQL อุบัติเหตุ").waitFor();
   await page.getByText("ส่งอุปกรณ์ สสจ.", { exact: true }).click();
   await page.getByLabel("ปีงบอุปกรณ์").selectOption("2569");
   await page.getByText(/ตั้งเวลาส่งอุปกรณ์ · ปีงบ 2569/).waitFor();

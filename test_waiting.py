@@ -904,3 +904,62 @@ def test_custom_report(client, monkeypatch):
         assert delete.call_args.kwargs["params"] == dict(
             hospcode="11256", fiscal_year=2569
         )
+
+
+def test_road_protocol():
+    a = m.accident
+    cmd = a.statement(a.SQL) % dict(start_date="a", end_date="b")
+    assert "LIKE 'V%'" in cmd and "%H:%i:%s" in cmd
+    with pytest.raises(ValueError):
+        a.statement(a.SQL + "; DELETE FROM ovst")
+    r = dict.fromkeys(a.FIELDS)
+    r.update(
+        hoscode="11256",
+        cid="001",
+        patient_name="example",
+        visit_date="2026-12-22",
+        visit_time="10:00:00",
+        source="auto",
+    )
+    rows, summary, _ = a.prepare([r, r, dict(r, cid=None)], "11256")
+    assert summary["overlap"] == summary["invalid"] == 1
+    with patch.object(
+        httpx.Client, "post", side_effect=[httpx.Response(n) for n in [201, 400, 200]]
+    ) as send:
+        state, data = a.transmit(rows, summary, "11256", "demo", "mock")
+        assert state == "partial" and data["saved"] == 1
+        assert send.call_args.kwargs["json"]["num_pt_case"] == 1
+        assert "Authorization" not in send.call_args.kwargs["headers"]
+    with patch.object(httpx.Client, "post", return_value=httpx.Response(401)) as send:
+        assert a.transmit(rows, summary, "11256", "demo", "mock")[0] == "unauthorized"
+        assert send.call_count == 1
+
+
+def test_road_admin(client, monkeypatch):
+    url = "/api/accident"
+    client.cookies.clear()
+    assert client.get(url).status_code == 401
+    assert client.post(
+        "/api/login", headers=headers, json={"password": m.password}
+    ).is_success
+
+    def post(path, **data):
+        return client.post(url + "/" + path, headers=headers, json=data)
+
+    assert post("settings", token="fake-test-only").is_success
+    assert post("settings", token="").json()["has_token"]
+    assert "fake-test-only" not in client.get(url).text + str(m.campaign())
+    assert post("send").status_code == 409
+    monkeypatch.setattr(m, "sending_enabled", lambda: True)
+    monkeypatch.setattr(
+        m, "road_fetch", lambda *a: ([], dict(total=0, invalid=0), "same")
+    )
+    with patch.object(
+        m.accident, "transmit", return_value=("ok", dict(saved=0))
+    ) as send:
+        proof = post(f"preview?start={day}&end={day}").json()["token"]
+        assert post("send", token=proof).is_success
+        assert post("send", token=proof).status_code == 409
+        assert send.call_count == 1
+        assert client.get(url).json()["logs"][0]["status"] == "ok"
+    assert not post("settings", clear=True).json()["has_token"]

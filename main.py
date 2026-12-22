@@ -1,3 +1,5 @@
+import accident
+from fastapi import BackgroundTasks
 from pathlib import Path
 import reports
 import base64
@@ -449,6 +451,12 @@ async def lifespan(app):
     if env("DATA_MODE", "demo") != mode or get(settings, "mode", mode) != mode:
         raise RuntimeError("Use a separate volume per mode")
     put(settings, "mode", mode)
+    with db.begin() as c:
+        c.execute(
+            logs.update()
+            .where(logs.c.kind == "accident", logs.c.status == "pending")
+            .values(status="unknown")
+        )
     repair_receipts()
     saved = get(settings, "config", {})
     if "test" in saved or (saved.get("auto") and not sending_enabled()):
@@ -486,6 +494,9 @@ async def lifespan(app):
         )
         scheduler.add_job(
             report_tick, "interval", seconds=30, max_instances=1, coalesce=True
+        )
+        scheduler.add_job(
+            accident_tick, "interval", seconds=30, max_instances=1, coalesce=True
         )
         scheduler.start()
     yield
@@ -530,6 +541,261 @@ def admin(request: Request):
 
 
 auth = [Depends(admin)]
+# Single worker in Compose. Network I/O never holds the dashboard refresh lock.
+road_lock = threading.Lock()
+road_checks = {}
+road_key = "road_campaign"
+
+
+@contextmanager
+def road_exclusive():
+    if not road_lock.acquire(False):
+        raise HTTPException(409, "กำลังทำงานอุบัติเหตุอยู่")
+    try:
+        yield
+    finally:
+        road_lock.release()
+
+
+def campaign():
+    return get(
+        settings,
+        road_key,
+        {
+            "start": accident.START.isoformat(),
+            "end": None,
+            "auto": False,
+            "minute": 0,
+            "next": None,
+        },
+    )
+
+
+def campaign_context():
+    c = config()
+    return hashlib.sha256(
+        json.dumps(
+            [c.code, c.hospital, get(settings, "xe4") or db_info()], sort_keys=True
+        ).encode()
+    ).hexdigest()
+
+
+def campaign_status():
+    x = campaign()
+    return dict(
+        start=x["start"],
+        end=x["end"],
+        minute=x["minute"],
+        auto=x["auto"],
+        next=x.get("next"),
+        has_token=bool(x.get("secret")),
+        busy=road_lock.locked(),
+    )
+
+
+@app.get("/api/accident", dependencies=auth)
+def accident_info():
+    return dict(
+        **campaign_status(),
+        sql=get(settings, "road_sql", accident.SQL),
+        fields=accident.FIELDS,
+        required=accident.REQUIRED,
+        logs=history(logs.c.kind == "accident", limit=100),
+    )
+
+
+@app.post("/api/accident/settings", dependencies=auth)
+def accident_settings(plan: accident.Plan):
+    with exclusive(), road_exclusive():
+        if plan.end and plan.end < plan.start:
+            raise HTTPException(422, "วันสิ้นสุดต้องไม่ก่อนวันเริ่ม")
+        old = campaign()
+        token = plan.token.get_secret_value().strip()
+        if token.lower().startswith("bearer "):
+            token = token[7:].strip()
+        if token and (
+            not token.isascii()
+            or not token.isprintable()
+            or " " in token
+            or len(token) > 8192
+            or token == "****"
+        ):
+            raise HTTPException(422, "ตรวจรูปแบบ Token")
+        secret = old.get("secret")
+        if plan.clear:
+            secret = None
+        elif token:
+            secret = cipher().encrypt(token.encode()).decode()
+        schedule = plan.model_dump(mode="json", exclude={"token", "clear"})
+        next_run = plan.following(now()) if plan.auto else None
+        if plan.auto and (
+            not sending_enabled()
+            or not secret
+            or config().code in ("", "00000")
+            or not next_run
+        ):
+            raise HTTPException(409, "ตรวจ Token รหัส รพ. ช่วงวันที่ และสิทธิ์ส่งจริง")
+        put(
+            settings,
+            road_key,
+            dict(**schedule, secret=secret, next=next_run, context=campaign_context()),
+        )
+        road_checks.clear()
+        log("accident_settings", "updated", **schedule)
+        return {**campaign_status(), "busy": False}
+
+
+@app.post("/api/accident/sql", dependencies=auth)
+def road_sql(
+    sql: str = Body(embed=True, max_length=64000), base: str = Body(embed=True)
+):
+    with exclusive(), road_exclusive():
+        if base != get(settings, "road_sql", accident.SQL):
+            raise HTTPException(409, "SQL เปลี่ยนแล้ว โหลดใหม่")
+        road_fetch(today(), today(), sql)
+        put(settings, road_key, dict(campaign(), auto=False, next=None))
+        put(settings, "road_sql", sql)
+        road_checks.clear()
+        log("road_sql", "updated")
+        return "ตรวจครบ 24 คอลัมน์และบันทึกแล้ว · พักส่งอัตโนมัติ"
+
+
+def road_fetch(start, end, sql=None):
+    if DEMO:
+        raise HTTPException(409, "ต้องเชื่อมต่อ XE4 ก่อน")
+    if start > end or end > today():
+        raise HTTPException(422, "ตรวจช่วงวันที่ ต้องไม่เกินวันนี้")
+    cfg = config()
+    if cfg.code in ("", "00000"):
+        raise HTTPException(409, "ตรวจรหัสโรงพยาบาล")
+    try:
+        return accident.read(
+            connection(),
+            cfg.code,
+            start,
+            end,
+            sql if sql is not None else get(settings, "road_sql", accident.SQL),
+        )
+    except accident.SourceError:
+        raise HTTPException(409, "ตรวจรหัส รพ. ใน opdconfig และฟิลด์จาก SQL") from None
+    except Exception:
+        raise HTTPException(422, "อ่านข้อมูลอุบัติเหตุไม่ได้ ตรวจการเชื่อมต่อและสิทธิ์ XE4") from None
+
+
+@app.post("/api/accident/preview", dependencies=auth)
+def accident_preview(request: Request, start: date, end: date):
+    with road_exclusive():
+        key = request.cookies["wt"]
+        road_checks.pop(key, None)
+        _, summary, digest = road_fetch(start, end)
+        token = secrets.token_hex(24)
+        road_checks[key] = (
+            token,
+            start,
+            end,
+            campaign_context(),
+            digest,
+            time.time() + 900,
+        )
+        return dict(**summary, token=token)
+
+
+def road_run(plan, start, end, method, digest=None):
+    meta_info = dict(method=method, start=str(start), end=str(end))
+    idx = log("accident", "pending", end, **meta_info)
+    state = "failed"
+    try:
+        cfg = config()
+        if (
+            not sending_enabled()
+            or not plan.get("secret")
+            or plan.get("context") != campaign_context()
+        ):
+            meta_info["reason"] = "ตรวจ Token และการตั้งค่าโรงพยาบาล"
+            return
+        token = cipher().decrypt(plan["secret"].encode()).decode()
+        rows, summary, current = road_fetch(start, end)
+        meta_info.update(summary)
+        if digest is not None and digest != current:
+            meta_info["reason"] = "ข้อมูลเปลี่ยน กรุณาดึงใหม่ก่อนส่ง"
+            return
+        state = "unknown"
+        state, result = accident.transmit(rows, summary, cfg.code, cfg.hospital, token)
+        meta_info.update(result)
+        if state == "unauthorized":
+            plan.update(auto=False, next=None)
+            put(settings, road_key, plan)
+    except Exception:
+        meta_info["reason"] = (
+            "ตรวจการเชื่อมต่อ XE4 และ Token"
+            if state == "failed"
+            else "ตรวจผลกับจังหวัดก่อนส่งซ้ำ"
+        )
+    finally:
+        with db.begin() as c:
+            c.execute(
+                logs.update()
+                .where(logs.c.id == idx)
+                .values(status=state, data=meta_info)
+            )
+
+
+def road_manual(plan, start, end, digest):
+    try:
+        road_run(plan, start, end, "manual", digest)
+    finally:
+        road_lock.release()
+
+
+@app.post("/api/accident/send", dependencies=auth)
+def accident_send(request: Request, body: dict, tasks: BackgroundTasks):
+    if not road_lock.acquire(False):
+        raise HTTPException(409, "กำลังส่งข้อมูล")
+    try:
+        plan = campaign()
+        if (
+            not sending_enabled()
+            or not plan.get("secret")
+            or plan.get("context") != campaign_context()
+        ):
+            raise HTTPException(409, "บันทึก Token และตรวจสิทธิ์ส่งจริง")
+        checked = road_checks.pop(request.cookies["wt"], None)
+        if (
+            not checked
+            or checked[0] != body.get("token")
+            or checked[3] != campaign_context()
+            or checked[5] < time.time()
+        ):
+            raise HTTPException(409, "กรุณาดึงข้อมูลใหม่")
+        tasks.add_task(road_manual, plan, checked[1], checked[2], checked[4])
+        return "เริ่มงานส่งแล้ว ตรวจผลได้ในประวัติ"
+    except Exception:
+        road_lock.release()
+        raise
+
+
+def accident_tick():
+    if not sending_enabled() or not road_lock.acquire(False):
+        return
+    try:
+        x = campaign()
+        t = now()
+        if not x["auto"] or not x.get("next") or t < datetime.fromisoformat(x["next"]):
+            return
+        plan = accident.Plan(**x)
+        x["next"] = plan.following(t)
+        if not x["next"]:
+            x["auto"] = False
+        if x.get("context") != campaign_context():
+            x.update(auto=False, next=None)
+        put(settings, road_key, x)
+        if plan.end and t.date() > plan.end:
+            return
+        road_run(x, plan.start, t.date(), "auto")
+    finally:
+        road_lock.release()
+
+
 catalog = table("report_catalog")
 checks = {}
 
@@ -643,6 +909,13 @@ def save_report(
                 raise HTTPException(
                     422, "ใช้ SELECT หรือ WITH สรุปผลชุดเดียว ตรวจตัวแปรและตัด ; ออก"
                 )
+        if old and old.sql != spec.sql and not DEMO and spec.source != "opd":
+            try:
+                extract(spec, spec.bounds(today(), config().code))
+            except Exception:
+                raise HTTPException(
+                    422, "ตรวจ SQL ไม่ผ่าน ตรวจช่วงวันที่ คอลัมน์ และข้อมูลจาก XE4"
+                ) from None
         if key in ("opd", "instrument"):
             spec.auto = False
             if spec.scope != old.scope:
@@ -1421,7 +1694,7 @@ def instrument_tick():
 
 @app.post("/api/database", dependencies=auth)
 def database(body: dict, save: bool = False):
-    with exclusive():
+    with exclusive(), road_exclusive():
         if save and DEMO:
             raise HTTPException(409, "โหมดจำลองทดสอบได้เท่านั้น เลือก DATA_MODE=xe4 เพื่อบันทึก")
         if not body.get("host"):
@@ -1462,10 +1735,12 @@ def database(body: dict, save: bool = False):
             s.departments = rooms
             s.auto = False
             entry = cfg.model_dump(exclude={"password"})
+            reset_plan = dict(campaign(), auto=False, next=None, secret=None)
             entry["secret"] = cipher().encrypt(cfg.password.encode()).decode()
             with db.begin() as c:
                 for key, val in [
                     ("xe4", entry),
+                    (road_key, reset_plan),
                     ("instrument_schedules", {}),
                     ("config", s.model_dump()),
                     ("clock", {}),
@@ -1607,7 +1882,7 @@ def save_opd_schedule(auto: bool, send: Schedule):
 
 @app.post("/api/settings", dependencies=auth)
 def save(s: Settings):
-    with exclusive():
+    with exclusive(), road_exclusive():
         existing = config()
         s.auto = existing.auto
         s.send = existing.send
@@ -1622,6 +1897,10 @@ def save(s: Settings):
 
             if identity(s.departments) != identity(config().departments):
                 raise HTTPException(409, "ทะเบียนเปลี่ยน กรุณาโหลดใหม่")
+        if (s.code, s.hospital) != (existing.code, existing.hospital):
+            put(
+                settings, road_key, dict(campaign(), auto=False, next=None, secret=None)
+            )
         log("settings", "updated", before=config().model_dump(), after=s.model_dump())
         put(settings, "config", s.model_dump())
     return "บันทึกแล้ว"

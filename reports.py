@@ -138,7 +138,7 @@ class Report(BaseModel):
         return p
 
 
-def statement(sql):
+def statement(sql, *, aggregate=True):
     clean = re.sub(r"-- [^\r\n]*", "", sql).strip()
     if (
         not re.match(r"(select|with)\s", clean, re.I)
@@ -150,7 +150,7 @@ def statement(sql):
         or re.search(r":[a-z_]", PARAM.sub("?", clean), re.I)
     ):
         raise ValueError("SELECT")
-    if not re.search(r"\b(count|sum|avg|min|max)\s*\(", clean, re.I):
+    if aggregate and not re.search(r"\b(count|sum|avg|min|max)\s*\(", clean, re.I):
         raise ValueError("aggregate")
     if re.search(
         r"['\"]\s*:(hospcode|record_date|start_date|end_date|fiscal_year)\b",

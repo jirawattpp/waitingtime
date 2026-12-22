@@ -17,3 +17,6 @@
 
 !reports.tsx
 !reports.py
+!accident.py
+!accident.tsx
+!sql/accident.sql
