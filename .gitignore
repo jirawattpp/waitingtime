@@ -12,3 +12,4 @@ ME/
 .env.*
 !.env.example
 .local-web/
+.superpowers/

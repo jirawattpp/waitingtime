@@ -12,6 +12,7 @@ $env:LOCAL_DB='local-xe4.db'
 $env:ALLOW_LIVE='no'
 $env:DATA_MODE='xe4'
 $env:SECURE_COOKIE='no'
+$env:DEV_PREFILL_PASSWORD='yes'
 $env:HOSP_CODE='11256'
 $env:WEB_DIR=if(Test-Path .local-web/index.html){'.local-web'}else{'dist'}
 Write-Host "Admin http://127.0.0.1:8186/admin password $env:ADMIN_PASSWORD"

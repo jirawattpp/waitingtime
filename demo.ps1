@@ -17,6 +17,7 @@ $env:DB_PASSWORD=''
 $env:LOCAL_DB='local-demo.db'
 $env:ALLOW_LIVE='no'
 $env:SECURE_COOKIE='no'
+$env:DEV_PREFILL_PASSWORD='yes'
 $env:ADMIN_PASSWORD=[guid]::NewGuid().ToString('N').Substring(0,16)
 Write-Host 'Dashboard http://127.0.0.1:8185'
 Write-Host "Temporary admin password $env:ADMIN_PASSWORD"

@@ -381,18 +381,6 @@ def tick():
             ):
                 calculate(d, s)
             clock["review"] = str(day)
-        if s.auto and due(s.send, clock.get("send"), t):
-            d = day - timedelta(days=1)
-            if preview(d, s)["previous"]:
-                log("schedule", "skipped", d, method="auto", reason="เคยส่งแล้วหรือรอยืนยัน")
-            elif not calculate(d, s):
-                log("schedule", "blocked", d, method="auto", reason="ดึงข้อมูลไม่สำเร็จ")
-            else:
-                try:
-                    send(d, s, method="auto")
-                except HTTPException as exc:
-                    log("schedule", "blocked", d, method="auto", reason=exc.detail)
-            clock["send"] = t.isoformat()
         put(settings, "clock", clock)
 
 
@@ -491,9 +479,6 @@ async def lifespan(app):
             max_instances=1,
             coalesce=True,
             next_run_time=now(),
-        )
-        scheduler.add_job(
-            report_tick, "interval", seconds=30, max_instances=1, coalesce=True
         )
         scheduler.add_job(
             accident_tick, "interval", seconds=30, max_instances=1, coalesce=True
@@ -1274,6 +1259,22 @@ def change_password(request: Request, body: dict):
     r = JSONResponse({"ok": True})
     r.delete_cookie("wt")
     return r
+
+
+@app.get("/api/login-hint")
+def login_hint(request: Request):
+    client_host = request.client.host if request.client else ""
+    host_header = request.headers.get("host", "").split(":")[0].strip().lower()
+    if (
+        env("DEV_PREFILL_PASSWORD") == "yes"
+        and not sending_enabled()
+        and not env("DB_PASSWORD")
+        and client_host in ("127.0.0.1", "::1", "testclient")
+        and host_header in ("127.0.0.1", "localhost")
+        and get(settings, "admin_password") is None
+    ):
+        return {"password": password}
+    return {"password": ""}
 
 
 @app.post("/api/login")

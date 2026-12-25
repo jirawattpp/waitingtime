@@ -275,19 +275,67 @@ def test_weighted():
     assert payload(day, Settings(), data)[0]["patient_count"] == 1
 
 
-def test_scheduled_yesterday_once(client):
+def test_tick_refreshes_without_opd_auto_send(client):
     t = m.now().replace(hour=3)
     s = m.config()
     s.auto = True
-    m.put(m.settings, "clock", {"refresh": t.isoformat(), "review": str(t.date())})
+    m.put(m.settings, "clock", {"refresh": None, "review": str(t.date())})
     with (
         patch.object(m, "now", return_value=t),
         patch.object(m, "config", return_value=s),
+        patch.object(m, "calculate", return_value=True) as calc,
         patch.object(m, "send") as post,
     ):
         m.tick()
-        m.tick()
-        post.assert_called_once_with(t.date() - timedelta(days=1), s, method="auto")
+        calc.assert_called_once_with(t.date(), s)
+        post.assert_not_called()
+
+
+def test_login_hint_guards(client, monkeypatch):
+    # Default off
+    assert client.get("/api/login-hint").json() == {"password": ""}
+    # Enabled with loopback host
+    monkeypatch.setenv("DEV_PREFILL_PASSWORD", "yes")
+    monkeypatch.setenv("ALLOW_LIVE", "no")
+    monkeypatch.setenv("DB_PASSWORD", "")
+    assert client.get("/api/login-hint", headers={"host": "127.0.0.1:8185"}).json() == {
+        "password": m.password
+    }
+    assert client.get("/api/login-hint", headers={"host": "localhost:8185"}).json() == {
+        "password": m.password
+    }
+    # Blocked when Host is non-local
+    assert (
+        client.get("/api/login-hint", headers={"host": "192.168.1.10:8185"}).json()
+        == {"password": ""}
+    )
+    # Blocked when ALLOW_LIVE=yes
+    monkeypatch.setenv("ALLOW_LIVE", "yes")
+    monkeypatch.setattr(m, "DEMO", False)
+    assert client.get("/api/login-hint", headers={"host": "localhost:8185"}).json() == {
+        "password": ""
+    }
+    monkeypatch.setenv("ALLOW_LIVE", "no")
+    # Blocked when DB_PASSWORD is set
+    monkeypatch.setenv("DB_PASSWORD", "secret")
+    assert client.get("/api/login-hint", headers={"host": "localhost:8185"}).json() == {
+        "password": ""
+    }
+    monkeypatch.setenv("DB_PASSWORD", "")
+    # Blocked once password is rotated in DB
+    prior = m.get(m.settings, "admin_password")
+    try:
+        m.put(m.settings, "admin_password", {"salt": "00", "hash": "00"})
+        assert client.get(
+            "/api/login-hint", headers={"host": "localhost:8185"}
+        ).json() == {"password": ""}
+    finally:
+        with m.db.begin() as c:
+            c.execute(m.settings.delete().where(m.settings.c.key == "admin_password"))
+            if prior is not None:
+                c.execute(
+                    m.settings.insert().values(key="admin_password", data=prior)
+                )
 
 
 def test_elapsed_time_includes_idle_periods():
