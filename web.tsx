@@ -16,6 +16,7 @@ import {
   Stethoscope,
   Pill,
   Lock,
+  LogOut,
   RefreshCw,
   Clock3,
   Menu,
@@ -59,21 +60,7 @@ async function api(url, body?: any) {
   return r.json();
 }
 function Header({ hospital = "โรงพยาบาลวังทอง", demo = false }) {
-  const isAdmin = path.startsWith("/admin") && path !== "/admin/flow";
-  return (
-    <TopHeader
-      hospital={hospital}
-      demo={demo}
-      onLogout={
-        isAdmin
-          ? async () => {
-              await api("logout", {});
-              location.assign("/");
-            }
-          : undefined
-      }
-    />
-  );
+  return <TopHeader hospital={hospital} demo={demo} />;
 }
 function Login() {
   const [error, E] = useState("");
@@ -1386,6 +1373,19 @@ function Admin() {
                 {navLink("/admin/sql", "แก้ไข SQL")}
               </div>
             )}
+            <div className="adminSideFoot">
+              <button
+                type="button"
+                className="adminLogoutBtn"
+                onClick={async () => {
+                  await api("logout", {});
+                  location.assign("/");
+                }}
+              >
+                <LogOut size={16} />
+                ออกจากระบบ
+              </button>
+            </div>
           </nav>
           <div className="adminContent">
             {d && (

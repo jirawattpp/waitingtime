@@ -139,11 +139,17 @@ try {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
-  // Test public Heat Map page on desktop and mobile
+  // Test public Heat Map page on desktop and mobile + assert topNav stays pixel-locked across pages
   await page.setViewportSize({ width: 1440, height: 960 });
+  const navXDashboard = (await page.locator(".topNav").boundingBox()).x;
   await page.getByRole("link", { name: "Heat Map", exact: true }).click();
   await page.getByText("Heat Map จำนวนผู้รับบริการรายชั่วโมงแยกตามแผนก").waitFor();
   await page.locator(".heatmapCanvas canvas").first().waitFor();
+  const navXHeatmap = (await page.locator(".topNav").boundingBox()).x;
+  assert(
+    Math.abs(navXHeatmap - navXDashboard) < 1,
+    `topNav shifted between / (${navXDashboard}) and /heatmap (${navXHeatmap})`,
+  );
   const kskLoaded = page.waitForResponse(
     (r) => r.url().includes("/api/heatmap?by=kskdepartment") && r.ok(),
   );
@@ -164,6 +170,11 @@ try {
   await page.getByText("ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.").waitFor();
   assert.equal(new URL(page.url()).pathname, "/admin/instrument");
   await page.setViewportSize({ width: 1440, height: 960 });
+  const navXAdmin = (await page.locator(".topNav").boundingBox()).x;
+  assert(
+    Math.abs(navXAdmin - navXDashboard) < 1,
+    `topNav shifted between / (${navXDashboard}) and /admin (${navXAdmin})`,
+  );
   const side = page.locator(".adminSide");
   const sideX = (await side.boundingBox()).x;
   const checkSideStable = async () => {

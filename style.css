@@ -35,9 +35,20 @@ nav {
   gap: 10px;
 }
 header section {
-  min-height: 78px;
-  flex-wrap: wrap;
+  min-height: 76px;
   padding: 10px 0;
+}
+header section.hdrBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hdrLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 a {
   color: inherit;
@@ -135,7 +146,8 @@ header button:hover {
 .topNav {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: center;
+  flex-wrap: nowrap;
   gap: 6px;
 }
 .topNav a {
@@ -143,8 +155,9 @@ header button:hover {
   border-radius: 7px;
   padding: 7px 12px;
   background: transparent;
-  color: #e4f4f1;
-  font-weight: 500;
+  color: #dff2ef;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .topNav a:hover {
   background: rgba(255, 255, 255, 0.12);
@@ -157,6 +170,19 @@ header button:hover {
   border-color: #3dc0ab;
   color: white;
   font-weight: 600;
+}
+@media (max-width: 980px) {
+  header section.hdrBar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .topNav {
+    order: 3;
+    width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
 }
 .primary,
 .metrics > div:first-child {
@@ -466,6 +492,9 @@ pre {
 .adminSide {
   position: sticky;
   top: 94px;
+  min-height: calc(100vh - 114px);
+  max-height: calc(100vh - 114px);
+  overflow-y: auto;
   background: white;
   border: 1px solid #dbe6e7;
   border-radius: 14px;
@@ -474,6 +503,27 @@ pre {
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
+}
+.adminSideFoot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid #e1ecee;
+}
+.adminLogoutBtn {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: transparent;
+  color: #a6322f;
+  font-size: 15px;
+  font-weight: 600;
+}
+.adminLogoutBtn:hover {
+  background: #fdecec;
+  color: #8f1d1b;
+  border-color: transparent;
 }
 .adminSide a,
 .adminGroupBtn {
@@ -566,6 +616,8 @@ pre {
     top: 0;
     left: 0;
     bottom: 0;
+    min-height: 0;
+    max-height: none;
     width: min(270px, 82vw);
     z-index: 50;
     border-radius: 0 14px 14px 0;
@@ -615,6 +667,10 @@ pre {
   font-size: 30px;
   margin: 4px 0;
   color: #0d3a42;
+}
+.heatmapBox,
+.heatmapAvg {
+  overflow: hidden;
 }
 .heatmapCanvas {
   width: 100%;

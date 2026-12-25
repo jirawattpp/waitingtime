@@ -1,5 +1,5 @@
 import React from "react";
-import { Hourglass, Maximize, Lock, LogOut } from "lucide-react";
+import { Hourglass, Lock } from "lucide-react";
 import { version as appVersion } from "./version.json";
 
 const TOP_LINKS = [
@@ -26,25 +26,24 @@ const TOP_LINKS = [
 export function TopHeader({
   hospital = "โรงพยาบาลวังทอง",
   demo = false,
-  onLogout,
 }: {
   hospital?: string;
   demo?: boolean;
-  onLogout?: () => void;
 }) {
   const path = location.pathname;
   return (
     <header>
-      <section>
-        <a className="brand" href="/">
-          <Hourglass size={34} />
-          <div>
-            {hospital}
-            <small>OPD Waiting Time · v{appVersion}</small>
-          </div>
-        </a>
-        {demo && <strong>ข้อมูลจำลอง</strong>}
-        <span className="space" />
+      <section className="hdrBar">
+        <div className="hdrLeft">
+          <a className="brand" href="/">
+            <Hourglass size={34} />
+            <div>
+              {hospital}
+              <small>OPD Waiting Time · v{appVersion}</small>
+            </div>
+          </a>
+          {demo && <strong>ข้อมูลจำลอง</strong>}
+        </div>
         <nav className="topNav" aria-label="เมนูหลัก">
           {TOP_LINKS.map((item) => (
             <a
@@ -57,25 +56,6 @@ export function TopHeader({
               {item.label}
             </a>
           ))}
-          {path === "/" && (
-            <button
-              type="button"
-              title="เต็มหน้าจอ"
-              onClick={() =>
-                document.fullscreenElement
-                  ? document.exitFullscreen()
-                  : document.documentElement.requestFullscreen()
-              }
-            >
-              <Maximize size={17} />
-            </button>
-          )}
-          {onLogout && (
-            <button type="button" onClick={onLogout}>
-              <LogOut size={16} />
-              ออกจากระบบ
-            </button>
-          )}
         </nav>
       </section>
     </header>
