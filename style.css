@@ -13,6 +13,9 @@ body {
   background: #f1f6f7;
 }
 header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   background: #073c43;
   color: white;
 }
@@ -434,7 +437,7 @@ pre {
 }
 .adminSide {
   position: sticky;
-  top: 16px;
+  top: 94px;
   background: white;
   border: 1px solid #dbe6e7;
   border-radius: 14px;

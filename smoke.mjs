@@ -171,6 +171,7 @@ try {
   await page.getByRole("link", { name: "ข้อมูลทั่วไปและแผนก", exact: true }).click();
   await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").waitFor();
   await checkSideStable();
+  await page.goto(addr + "/flow");
   await page.getByRole("link", { name: "จับคู่แผนก", exact: true }).click();
   await page.getByPlaceholder("ชื่อกล่องใหม่").fill("ห้องทดสอบ");
   await page.getByText("เพิ่มกล่อง", { exact: true }).click();

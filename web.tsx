@@ -1290,7 +1290,6 @@ const SETTINGS_PATHS = [
   "/admin/settings",
   "/admin/database",
   "/admin/sql",
-  "/admin/flow",
 ];
 function normalizeAdminPath(p: string) {
   if (
@@ -1423,7 +1422,6 @@ function Admin() {
                 {navLink("/admin/settings", "ข้อมูลทั่วไปและแผนก")}
                 {navLink("/admin/database", "ฐานข้อมูล HOSxP")}
                 {navLink("/admin/sql", "แก้ไข SQL")}
-                {navLink("/admin/flow", "จับคู่แผนก", true)}
               </div>
             )}
           </nav>
