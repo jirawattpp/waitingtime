@@ -1,6 +1,5 @@
 import Accident from "./accident";
 import { version as appVersion } from "./version.json";
-import { Reports } from "./reports";
 import React, { useEffect, useRef, useState } from "react";
 import { Flow } from "./flow";
 import { createRoot } from "react-dom/client";
@@ -21,6 +20,7 @@ import {
   ArrowLeft,
   LogOut,
   Clock3,
+  Menu,
 } from "lucide-react";
 import "@fontsource/sarabun/400.css";
 import "@fontsource/sarabun/600.css";
@@ -115,6 +115,19 @@ function Header({ hospital = "โรงพยาบาลวังทอง", de
 }
 function Login() {
   const [error, E] = useState("");
+  const [pwd, setPwd] = useState("");
+  const [hinted, setHinted] = useState(false);
+  useEffect(() => {
+    if (location.search === "?changed") return;
+    api("login-hint")
+      .then((r) => {
+        if (r?.password) {
+          setPwd(r.password);
+          setHinted(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
   return (
     <>
       <Header />
@@ -123,11 +136,9 @@ function Login() {
         onSubmit={async (e) => {
           e.preventDefault();
           try {
-            await api("login", {
-              password: new FormData(e.currentTarget).get("password"),
-            });
+            await api("login", { password: pwd });
             location.replace(
-              location.search === "?flow" ? "/admin/flow" : "/admin",
+              location.search === "?flow" ? "/admin/flow" : "/admin/instrument",
             );
           } catch (e) {
             E(e.message);
@@ -147,8 +158,11 @@ function Login() {
             name="password"
             type="password"
             autoComplete="current-password"
+            value={pwd}
+            onChange={(e) => setPwd(e.target.value)}
           />
         </label>
+        {hinted && <small>กรอกรหัสผ่านอัตโนมัติ (โหมดพัฒนา Local)</small>}
         <p>{error}</p>
         <button className="primary">เข้าสู่ระบบ</button>
       </form>
@@ -640,40 +654,6 @@ const status = {
   blocked: "ระงับ",
   updated: "แก้ไขแล้ว",
 };
-function SendHistory({ records }) {
-  const [tab, setTab] = useState("auto");
-  const tabs = { auto: "ส่งอัตโนมัติ", manual: "ส่งด้วยมือ", legacy: "ไม่ทราบวิธีส่ง" };
-  const grouped = Object.entries(tabs).map(([k, label]) => ({
-    k,
-    label,
-    items: records.filter(
-      (r) =>
-        (r.data.method ?? (r.kind === "schedule" ? "auto" : "legacy")) === k,
-    ),
-  }));
-  const items = grouped.find((t) => t.k === tab).items;
-  return (
-    <>
-      <div className="row">
-        {grouped.map(({ k, label, items }) => (
-          <button
-            key={k}
-            aria-pressed={tab === k}
-            className={tab === k ? "primary" : ""}
-            onClick={() => setTab(k)}
-          >
-            {label} ({items.length})
-          </button>
-        ))}
-      </div>
-      {items.length ? (
-        <History items={items} />
-      ) : (
-        <small>ไม่มีรายการในช่วงวันที่เลือก</small>
-      )}
-    </>
-  );
-}
 function History({ items }) {
   return items.map((x) => (
     <details key={x.id}>
@@ -1067,8 +1047,12 @@ function InstrumentSchedule({ d, run, load, live, M }) {
 
 function Instruments({ run, live, demo, M }) {
   const [d, D] = useState<any>();
+  const [editSql, setEditSql] = useState(false);
+  const [sqlText, setSqlText] = useState("");
   const load = async (year = 0) => {
-    D(await api("instrument?year=" + year));
+    const x = await api("instrument?year=" + year);
+    D(x);
+    setSqlText(x.raw_sql ?? "");
   };
   useEffect(() => {
     run(() => load());
@@ -1078,7 +1062,6 @@ function Instruments({ run, live, demo, M }) {
   return (
     <>
       <div className="row">
-        {" "}
         <label>
           ปีงบประมาณ พ.ศ.{" "}
           <select
@@ -1094,7 +1077,49 @@ function Instruments({ run, live, demo, M }) {
         <span>
           {dateText(d.start)} – {dateText(d.end)}
         </span>
-      </div>{" "}
+        <span className="space" />
+        <button type="button" onClick={() => setEditSql((v) => !v)}>
+          {editSql ? "ปิด SQL" : "SQL"}
+        </button>
+      </div>
+      {editSql && (
+        <article className="sqlEditor">
+          <h2>SQL สำหรับอุปกรณ์ สสจ.</h2>
+          <p>
+            ใช้คำสั่ง SELECT/WITH ชุดเดียว คงตัวแปร :hospcode, :fiscal_year,
+            :start_date, :end_date การบันทึกจะปิดส่งอัตโนมัติทุกปีงบ
+          </p>
+          <textarea
+            aria-label="SQL อุปกรณ์"
+            value={sqlText}
+            onChange={(e) => setSqlText(e.target.value)}
+          />
+          <div className="row">
+            <button
+              type="button"
+              className="primary"
+              onClick={() =>
+                run(async () => {
+                  const res = await api("instrument/sql", {
+                    sql: sqlText,
+                    base: d.raw_sql,
+                  });
+                  await load(d.year);
+                  M(res);
+                })
+              }
+            >
+              บันทึก SQL
+            </button>
+            <button
+              type="button"
+              onClick={() => setSqlText(d.default_sql ?? "")}
+            >
+              คืนค่าต้นฉบับ
+            </button>
+          </div>
+        </article>
+      )}
       <InstrumentSchedule
         key={d.year + JSON.stringify(d.schedule)}
         {...{ d, run, load, live, M }}
@@ -1261,26 +1286,51 @@ function Instruments({ run, live, demo, M }) {
     </>
   );
 }
+const SETTINGS_PATHS = [
+  "/admin/settings",
+  "/admin/database",
+  "/admin/sql",
+  "/admin/flow",
+];
+function normalizeAdminPath(p: string) {
+  if (
+    p === "/admin" ||
+    p === "/admin/" ||
+    p === "/admin/submissions" ||
+    p === "/admin/reports" ||
+    p.startsWith("/admin/reports/")
+  )
+    return "/admin/instrument";
+  return p;
+}
 function Admin() {
-  const [path, route] = useState(location.pathname);
+  const initialPath = normalizeAdminPath(location.pathname);
+  const [path, route] = useState(initialPath);
+  const [settingsOpen, setSettingsOpen] = useState(() =>
+    SETTINGS_PATHS.includes(initialPath),
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
   function go(url, push = true) {
-    if (push) window.history.pushState({}, "", url);
-    route(url);
-    P(null);
+    const target = normalizeAdminPath(url);
+    if (push && target !== path) window.history.pushState({}, "", target);
+    route(target);
     M("");
-    run(load);
+    setDrawerOpen(false);
   }
   useEffect(() => {
+    if (location.pathname !== initialPath)
+      window.history.replaceState({}, "", initialPath);
     const back = () => go(location.pathname, false);
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
   }, []);
+  useEffect(() => {
+    if (SETTINGS_PATHS.includes(path)) setSettingsOpen(true);
+  }, [path]);
 
   const [a, A] = useState(iso(-7)),
     [b, B] = useState(iso(-1)),
-    [day, Y] = useState(iso(-1)),
     [d, D] = useState<any>(),
-    [p, P] = useState<any>(),
     [msg, M] = useState(""),
     [busy, W] = useState(false);
   const cfg = d?.config;
@@ -1300,71 +1350,128 @@ function Admin() {
   useEffect(() => {
     run(load);
   }, []);
-  const preview = async () => {
-    P(null);
-    P(await api("prepare?day=" + day, {}));
-  };
+  const navLink = (href: string, label: string, full = false) => (
+    <a
+      key={href}
+      className={path === href ? "primary" : ""}
+      aria-disabled={!d}
+      href={href}
+      onClick={(e) => {
+        if (!full && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (d) go(href);
+        } else {
+          setDrawerOpen(false);
+        }
+      }}
+    >
+      {label}
+    </a>
+  );
   return (
     <>
       <Header hospital={cfg?.hospital} demo={d?.demo} />
-      <main>
-        <h1>จัดการระบบ</h1>
-        <nav className="row">
-          {[
-            ["", "ภาพรวมและประมวลผล"],
-            ["/reports", "ส่งข้อมูล สสจ."],
-            ["/submissions", d?.report_names?.opd],
-            ["/instrument", d?.report_names?.instrument],
-            ["/accident", "7 วันอันตราย"],
-            ["/database", "ฐานข้อมูล HOSxP"],
-            ["/sql", "แก้ไข SQL"],
-            ["/flow", "จับคู่แผนก"],
-            ["/settings", "ตั้งค่าระบบ"],
-          ]
-            .filter(([, title]) => title)
-            .map(([link, title]) => (
-              <a
-                key={link}
-                className={path === "/admin" + link ? "primary" : ""}
-                aria-disabled={busy || !d}
-                href={"/admin" + link}
-                onClick={(e) => {
-                  if (link !== "/flow" && !e.ctrlKey && !e.metaKey) {
-                    e.preventDefault();
-                    if (!busy && d) go("/admin" + link);
-                  }
-                }}
-              >
-                {title}
-              </a>
-            ))}
-        </nav>
-        {(busy || msg) && (
-          <p role="status" className="notice">
-            {busy ? "กำลังดำเนินการ…" : msg}
-          </p>
+      {(busy || msg) && (
+        <p role="status" className="notice adminToast">
+          {busy ? "กำลังดำเนินการ…" : msg}
+        </p>
+      )}
+      <main className="adminMain">
+        <div className="adminBar">
+          <button
+            type="button"
+            className="adminDrawerToggle"
+            aria-expanded={drawerOpen}
+            onClick={() => setDrawerOpen((v) => !v)}
+          >
+            <Menu size={18} /> เมนู
+          </button>
+        </div>
+        {drawerOpen && (
+          <div className="adminBackdrop" onClick={() => setDrawerOpen(false)} />
         )}
-        {d && (
-          <fieldset disabled={busy} key={path}>
-            {path.endsWith("/reports/instrument") ? (
-              <Reports
-                {...{ api, run, go, M, live: d.live }}
-                initial="instrument"
-              />
-            ) : path.endsWith("/reports") ? (
-              <Reports {...{ api, run, go, M, live: d.live }} />
-            ) : path.endsWith("/accident") ? (
-              <Accident {...{ api, run, M, iso, live: d.live, demo: d.demo }} />
-            ) : path.endsWith("/instrument") ? (
-              <>
-                <button onClick={() => go("/admin/reports/instrument")}>
-                  SQL
-                </button>
-                <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
-              </>
-            ) : path.endsWith("/sql") ? (
-              <SqlEditor run={run} M={M} demo={d.demo} />
-            ) : path.endsWith("database") ? (
+        <div className="adminShell">
+          <nav
+            className={"adminSide" + (drawerOpen ? " open" : "")}
+            aria-label="เมนูผู้ดูแลระบบ"
+          >
+            {navLink("/admin/instrument", "ส่งอุปกรณ์ สสจ.")}
+            {navLink("/admin/accident", "7 วันอันตราย")}
+            {navLink("/admin/his-connect", "ส่ง HIS-Connect")}
+            <div className="adminSep" />
+            <button
+              type="button"
+              className="adminGroupBtn"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <span>ตั้งค่าระบบ</span>
+              <span>{settingsOpen ? "▾" : "▸"}</span>
+            </button>
+            {settingsOpen && (
+              <div className="adminSub">
+                {navLink("/admin/settings", "ข้อมูลทั่วไปและแผนก")}
+                {navLink("/admin/database", "ฐานข้อมูล HOSxP")}
+                {navLink("/admin/sql", "แก้ไข SQL")}
+                {navLink("/admin/flow", "จับคู่แผนก", true)}
+              </div>
+            )}
+          </nav>
+          <div className="adminContent">
+            {d && (
+              <fieldset disabled={busy} key={path}>
+                {path === "/admin/accident" ? (
+                  <Accident
+                    {...{ api, run, M, iso, live: d.live, demo: d.demo }}
+                  />
+                ) : path === "/admin/his-connect" ? (
+                  <article>
+                    <h2>ส่ง HIS-Connect</h2>
+                    <p>
+                      เตรียมพื้นที่สำหรับเชื่อมต่อ HIS-Connect
+                      (/service-time/save-service-time) ตั้งค่า SQL, URL, API
+                      Key, Secret Key, ตารางส่งรายวัน และประวัติการส่ง 10
+                      ครั้งล่าสุดในเฟสถัดไป
+                    </p>
+                  </article>
+                ) : path === "/admin/sql" ? (
+                  <>
+                    <SqlEditor run={run} M={M} demo={d.demo} />
+                    <article>
+                      <h2>ประมวลผลย้อนหลังและสถานะซิงค์ (Dashboard)</h2>
+                      <p>
+                        {d.busy ? "กำลังทำงาน" : "พร้อมทำงาน"} · ดึงข้อมูลล่าสุด{" "}
+                        {when(d.clock?.refresh)}
+                      </p>
+                      <Dates {...{ a, b, A, B }} />
+                      <div className="row">
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() =>
+                            run(async () => {
+                              M(
+                                await api(
+                                  "rebuild?start=" + a + "&end=" + b,
+                                  {},
+                                ),
+                              );
+                              await load();
+                            })
+                          }
+                        >
+                          คำนวณใหม่
+                        </button>
+                      </div>
+                      <details>
+                        <summary>
+                          ประวัติการทำงานและผลซิงค์ล่าสุด ({d.logs.length})
+                        </summary>
+                        <History items={d.logs} />
+                      </details>
+                    </article>
+                  </>
+                ) : path === "/admin/database" ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1449,7 +1556,7 @@ function Admin() {
                   <small>บันทึกแล้วตรวจรายการห้องที่ตั้งค่าระบบก่อนส่ง สสจ.</small>
                 </article>
               </form>
-            ) : path.endsWith("settings") ? (
+            ) : path === "/admin/settings" ? (
               <>
                 <form
                   onSubmit={(e) => {
@@ -1648,262 +1755,12 @@ function Admin() {
                 </form>
               </>
             ) : (
-              <>
-                {path.endsWith("submissions") ? (
-                  <article>
-                    <button onClick={() => go("/admin/sql")}>SQL</button>
-                    <h2>ตั้งเวลาส่งข้อมูลเวลารอคอย · เวลาไทย</h2>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        run(async () => {
-                          if (
-                            cfg.auto &&
-                            !confirm(
-                              "ยืนยันส่งข้อมูลเวลารอคอยของเมื่อวานอัตโนมัติตามรอบที่ตั้งไว้?",
-                            )
-                          )
-                            return;
-                          M(
-                            await api(
-                              "submissions/schedule?auto=" + cfg.auto,
-                              cfg.send,
-                            ),
-                          );
-                          await load();
-                        });
-                      }}
-                    >
-                      <WorkTime k="send" cfg={cfg} set={set} />
-                      <div className="row">
-                        <label>
-                          <input
-                            type="checkbox"
-                            disabled={!d.live}
-                            checked={cfg.auto}
-                            onChange={(e) => set({ auto: e.target.checked })}
-                          />{" "}
-                          เปิดส่งอัตโนมัติ
-                        </label>
-                        <button className="primary">
-                          บันทึกเวลาส่งข้อมูลเวลารอคอย
-                        </button>
-                      </div>
-                    </form>
-                    <h2>Digital Board สสจ.พิษณุโลก</h2>
-                    <p>
-                      {!d.live && "เซิร์ฟเวอร์ปิดการส่ง • "}
-                      อัตโนมัติ{" "}
-                      {d.config.auto
-                        ? d.config.send.minutes
-                          ? "ทุก " + d.config.send.minutes + " นาที"
-                          : d.config.send.at + " น."
-                        : "ปิด"}
-                    </p>
-                    <div className="row">
-                      <input
-                        type="date"
-                        value={day}
-                        max={iso()}
-                        onChange={(e) => {
-                          Y(e.target.value);
-                          P(null);
-                        }}
-                      />
-                      <button className="primary" onClick={() => run(preview)}>
-                        ดึงข้อมูลและตรวจสอบ
-                      </button>
-                      <button
-                        disabled={
-                          !d.live ||
-                          !p ||
-                          !!p.previous.length ||
-                          !!Object.keys(p.issues).length
-                        }
-                        className="primary"
-                        onClick={() =>
-                          run(async () => {
-                            if (!confirm("ส่งข้อมูลจริงวันที่ " + day + " ไป สสจ.?"))
-                              return;
-                            const result = await api(
-                              "send?day=" + day + "&token=" + p.token,
-                              {},
-                            );
-                            M(status[result]);
-                            P(null);
-                            await load();
-                          })
-                        }
-                      >
-                        ยืนยันส่ง สสจ.
-                      </button>
-                    </div>
-                    {p && (
-                      <>
-                        <p>
-                          {p.rows.length} รายการ ·{" "}
-                          {p.previous.length
-                            ? "ระงับการส่งซ้ำ"
-                            : !d.live || Object.keys(p.issues).length
-                              ? "ยังส่งไม่ได้"
-                              : "พร้อมส่ง"}
-                        </p>
-                        {Object.entries(p.issues).map(([k, v]) => (
-                          <div key={k}>
-                            {k} ({String(v)})
-                          </div>
-                        ))}
-                        <History items={p.previous} />
-                        {p.previous.length > 0 && (
-                          <p>
-                            {p.changed
-                              ? "ยอดปัจจุบันต่างจากชุดที่เคยส่ง"
-                              : "ยอดตรงกับชุดที่เคยส่ง"}
-                          </p>
-                        )}
-                        {["pending", "unknown"].includes(
-                          p.previous[0]?.status,
-                        ) && (
-                          <div className="row">
-                            ตรวจสอบกับจังหวัดแล้ว
-                            {[true, false].map((ok) => (
-                              <button
-                                key={String(ok)}
-                                onClick={() =>
-                                  run(async () => {
-                                    if (
-                                      !confirm(
-                                        ok
-                                          ? "จังหวัดยืนยันว่าได้รับครบทุกแถวแล้ว?"
-                                          : "จังหวัดยืนยันว่าไม่ได้รับแม้แต่แถวเดียว? ระบบจะปลดล็อกการส่งซ้ำ",
-                                      )
-                                    )
-                                      return;
-                                    M(
-                                      await api(
-                                        "reconcile?record=" +
-                                          p.previous[0].id +
-                                          "&accepted=" +
-                                          ok,
-                                        {},
-                                      ),
-                                    );
-                                    await preview();
-                                    await load();
-                                  })
-                                }
-                              >
-                                {ok ? "ได้รับครบ" : "ไม่ได้รับเลย"}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <h2>
-                          {day} ·{" "}
-                          {p.rows.reduce((n, r) => n + r.patient_count, 0)}{" "}
-                          Visit · {new Set(p.rows.map((r) => r.opd_code)).size}{" "}
-                          SPC
-                        </h2>
-                        <p>
-                          ดึงข้อมูลเมื่อ {when(p.updated)} · เวลาเฉลี่ยเป็นนาที (จำนวน
-                          Visit ที่ใช้คำนวณ) · ขีดหมายถึงไม่มีค่าที่ใช้ได้
-                        </p>
-                        <div className="scroll" style={{ maxHeight: 480 }}>
-                          <table>
-                            <thead>
-                              <tr>
-                                {[
-                                  "SPC",
-                                  "กลุ่ม",
-                                  "Visit",
-                                  "รอคัดกรอง",
-                                  "รอแพทย์",
-                                  "รอยา",
-                                ].map((h) => (
-                                  <th key={h}>{h}</th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {p.rows.map((r, i) => (
-                                <tr key={i}>
-                                  <td>
-                                    {r.opd_code} {r.opd_name}
-                                  </td>
-                                  <td>{r.patient_group}</td>
-                                  <td>{r.patient_count}</td>
-                                  {["screen", "doctor", "drug"].map((k, j) => (
-                                    <td key={k}>
-                                      {r["avg_wait_" + k] ?? "—"} (
-                                      {p.samples[i][j]})
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <details>
-                          <summary>
-                            ตรวจ JSON ก่อนส่ง · {p.rows[0]?.hospcode}
-                          </summary>
-                          <pre>{JSON.stringify(p.rows, null, 2)}</pre>
-                        </details>
-                        <p>ผลตรวจสอบมีอายุ 15 นาที</p>
-                      </>
-                    )}
-                  </article>
-                ) : (
-                  <article>
-                    <h2>สถานะการทำงาน</h2>
-                    <p>
-                      {d.busy ? "กำลังทำงาน" : "พร้อมทำงาน"} · ดึงข้อมูลล่าสุด{" "}
-                      {when(d.clock?.refresh)} · รอบส่งล่าสุด {when(d.clock?.send)}
-                    </p>
-                  </article>
-                )}
-                <article>
-                  <h2>
-                    {path.endsWith("submissions")
-                      ? "ประวัติการส่ง สสจ."
-                      : "ประมวลผลย้อนหลัง (สูงสุด 31 วัน)"}
-                  </h2>
-                  <Dates {...{ a, b, A, B }} />
-                  <div className="row">
-                    <button onClick={() => run(load)}>ค้นหา / รีเฟรช</button>
-                    {path === "/admin" && (
-                      <button
-                        className="primary"
-                        onClick={() =>
-                          run(async () => {
-                            M(
-                              await api("rebuild?start=" + a + "&end=" + b, {}),
-                            );
-                            await load();
-                          })
-                        }
-                      >
-                        คำนวณใหม่
-                      </button>
-                    )}
-                  </div>
-                  <p>วันที่ไม่พบผลส่งสำเร็จจากการค้นหาล่าสุด</p>
-                  <small>{d.missing.join(", ") || "ไม่มี"}</small>
-                  {d.records.length === 500 && (
-                    <small>
-                      แสดง 500 รายการล่าสุด กรุณาเลือกช่วงวันที่สั้นลงเพื่อดูรายการเก่า
-                    </small>
-                  )}
-                  <SendHistory records={d.records} />
-                </article>
-                <article>
-                  <h2>ประวัติการทำงานและผลตรวจสอบล่าสุด</h2>
-                  <History items={d.logs} />
-                </article>
-              </>
+              <Instruments {...{ run, live: d.live, demo: d.demo, M }} />
             )}
-          </fieldset>
-        )}
+              </fieldset>
+            )}
+          </div>
+        </div>
       </main>
     </>
   );
