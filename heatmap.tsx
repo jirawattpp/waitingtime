@@ -102,13 +102,26 @@ export function Heatmap() {
     const xLabels = Array.from({ length: 24 }, (_, h) =>
       String(h).padStart(2, "0"),
     );
-    const points: [number, number, number | string][] = [];
+    const points: any[] = [];
     let maxVal = 0;
+    depts.forEach((dept) => {
+      const series: number[] = dept[effectiveMetric] || [];
+      series.forEach((v) => {
+        if (v > maxVal) maxVal = v;
+      });
+    });
+    const darkThreshold = maxVal * 0.58;
     depts.forEach((dept, yi) => {
       const series: number[] = dept[effectiveMetric] || [];
       series.forEach((v, xi) => {
-        if (v > maxVal) maxVal = v;
-        points.push([xi, yi, v > 0 ? v : "-"]);
+        points.push(
+          v > 0
+            ? {
+                value: [xi, yi, v],
+                label: { color: v >= darkThreshold ? "#ffffff" : "#12382f" },
+              }
+            : [xi, yi, "-"],
+        );
       });
     });
 
@@ -167,7 +180,7 @@ export function Heatmap() {
         left: "center",
         bottom: 4,
         inRange: {
-          color: ["#edf6f6", "#a8e3d6", "#2ea591", "#f4b740", "#d9483b"],
+          color: ["#eef7f4", "#c2e7db", "#78ccb4", "#2da588", "#0b6e59", "#05473a"],
         },
         text: ["หนาแน่นมาก", "น้อย"],
         textStyle: { color: "#43616b", fontSize: 12 },
@@ -247,7 +260,7 @@ export function Heatmap() {
           type: "bar",
           data: barValues,
           itemStyle: {
-            color: data.by === "kskdepartment" ? "#1c6b8f" : "#0f8c7a",
+            color: "#0f8c7a",
             borderRadius: [4, 4, 0, 0],
           },
         },
