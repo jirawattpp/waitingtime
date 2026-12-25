@@ -1481,14 +1481,16 @@ def instrument_info(year: int = 0):
     if not 2569 <= year <= current:
         raise HTTPException(422, "ปีงบประมาณไม่ถูกต้อง")
     bounds = instrument.params(year, day)
+    raw = definition("instrument").sql
+    default_sql = reports.GEAR.strip()
     return dict(
         year=year,
         current=current,
         start=bounds["start"],
         end=bounds["stop"] - timedelta(days=1),
-        sql=instrument.query(year, day)
-        if definition("instrument").sql == reports.GEAR.strip()
-        else definition("instrument").sql,
+        sql=instrument.query(year, day) if raw == default_sql else raw,
+        raw_sql=raw,
+        default_sql=default_sql,
         records=instrument_logs(year),
         schedule=get(settings, "instrument_schedules", {}).get(
             str(year), instrument.DeliverySchedule().model_dump()
@@ -1502,6 +1504,40 @@ def instrument_info(year: int = 0):
             if v["enabled"]
         ],
     )
+
+
+@app.post("/api/instrument/sql", dependencies=auth)
+def instrument_sql(
+    sql: str = Body(embed=True, max_length=64000), base: str = Body(embed=True)
+):
+    with exclusive():
+        r = definition("instrument")
+        if base != r.sql:
+            raise HTTPException(409, "SQL เปลี่ยนแล้ว โหลดใหม่")
+        cleaned = sql.strip()
+        try:
+            reports.statement(cleaned)
+        except ValueError as exc:
+            raise HTTPException(422, f"SQL ไม่ถูกต้อง ({exc})") from None
+        saved = get(catalog, "instrument", {})
+        updated = r.model_copy(update={"sql": cleaned, "auto": False})
+        put(
+            catalog,
+            "instrument",
+            dict(
+                spec=updated.model_dump(mode="json"),
+                secret=saved.get("secret"),
+                verified=None,
+                next=None,
+            ),
+        )
+        plans = get(settings, "instrument_schedules", {})
+        for p in plans.values():
+            p.update(enabled=False, next_run=None)
+        put(settings, "instrument_schedules", plans)
+        instrument_previews.clear()
+        log("instrument_sql", "updated")
+        return "บันทึก SQL อุปกรณ์แล้ว · ปิดส่งอัตโนมัติทุกปีงบ"
 
 
 @app.post("/api/instrument/preview", dependencies=auth)

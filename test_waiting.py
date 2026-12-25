@@ -1011,3 +1011,60 @@ def test_road_admin(client, monkeypatch):
         assert send.call_count == 1
         assert client.get(url).json()["logs"][0]["status"] == "ok"
     assert not post("settings", clear=True).json()["has_token"]
+
+
+def test_instrument_sql_endpoint(client):
+    client.cookies.clear()
+    assert client.post(
+        "/api/login", headers=headers, json={"password": m.password}
+    ).is_success
+    info = client.get("/api/instrument").json()
+    default_sql = m.reports.GEAR.strip()
+    assert info["raw_sql"] == default_sql
+    assert info["default_sql"] == default_sql
+
+    # Reject non-SELECT and multi-statement SQL
+    for bad in ("DELETE FROM ovst", "SELECT COUNT(*) FROM ovst; SELECT 1"):
+        r = client.post(
+            "/api/instrument/sql",
+            headers=headers,
+            json={"sql": bad, "base": default_sql},
+        )
+        assert r.status_code == 422
+
+    # Save valid custom SQL -> disables active instrument_schedules
+    m.put(
+        m.settings,
+        "instrument_schedules",
+        {"2569": dict(m.instrument.DeliverySchedule(enabled=True).model_dump(), next="2026-12-26T02:00:00+07:00")},
+    )
+    custom = "SELECT :hospcode AS hospcode, :fiscal_year AS fiscal_year, COUNT(*) AS qty FROM ovst WHERE vstdate BETWEEN :start_date AND :end_date"
+    try:
+        ok = client.post(
+            "/api/instrument/sql",
+            headers=headers,
+            json={"sql": custom, "base": default_sql},
+        )
+        assert ok.status_code == 200
+        updated = client.get("/api/instrument").json()
+        assert updated["raw_sql"] == custom
+        assert not m.get(m.settings, "instrument_schedules")["2569"]["enabled"]
+
+        # Stale base -> 409 conflict
+        stale = client.post(
+            "/api/instrument/sql",
+            headers=headers,
+            json={"sql": default_sql, "base": default_sql},
+        )
+        assert stale.status_code == 409
+
+        # Restore default with current base
+        restored = client.post(
+            "/api/instrument/sql",
+            headers=headers,
+            json={"sql": default_sql, "base": custom},
+        )
+        assert restored.status_code == 200
+        assert client.get("/api/instrument").json()["raw_sql"] == default_sql
+    finally:
+        m.put(m.settings, "instrument_schedules", {})
