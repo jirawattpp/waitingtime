@@ -447,8 +447,10 @@ async def lifespan(app):
         )
     repair_receipts()
     saved = get(settings, "config", {})
-    if "test" in saved or (saved.get("auto") and not sending_enabled()):
-        put(settings, "config", config().model_dump())
+    if "test" in saved or saved.get("auto"):
+        cfg = config()
+        cfg.auto = False
+        put(settings, "config", cfg.model_dump())
     if DEMO and not get(daily, today()):
         for d in days(today() - timedelta(days=29), today()):
             calculate(d, config())
@@ -1267,7 +1269,7 @@ def login_hint(request: Request):
     host_header = request.headers.get("host", "").split(":")[0].strip().lower()
     if (
         env("DEV_PREFILL_PASSWORD") == "yes"
-        and not sending_enabled()
+        and env("ALLOW_LIVE") != "yes"
         and not env("DB_PASSWORD")
         and client_host in ("127.0.0.1", "::1", "testclient")
         and host_header in ("127.0.0.1", "localhost")
@@ -1519,22 +1521,46 @@ def instrument_sql(
             reports.statement(cleaned)
         except ValueError as exc:
             raise HTTPException(422, f"SQL ไม่ถูกต้อง ({exc})") from None
+        if ":start_date" not in cleaned or ":end_date" not in cleaned:
+            raise HTTPException(422, "ต้องระบุตัวแปร :start_date และ :end_date")
+        if not DEMO:
+            try:
+                day = today()
+                yr = instrument.fiscal(day)
+                rows = reports.read(
+                    connection(),
+                    cleaned,
+                    reports.Report(
+                        name="gear", url=r.url, period="fixed", year=yr
+                    ).bounds(day, config().code),
+                )
+                _, errors = instrument.validate(rows, yr, config().code)
+                if errors:
+                    raise HTTPException(422, f"ตรวจคอลัมน์ไม่ผ่าน ({errors[0]})")
+            except HTTPException:
+                raise
+            except Exception:
+                raise HTTPException(
+                    422, "ตรวจ SQL กับฐาน XE4 ไม่ผ่าน ตรวจคอลัมน์และสิทธิ์การอ่าน"
+                ) from None
         saved = get(catalog, "instrument", {})
         updated = r.model_copy(update={"sql": cleaned, "auto": False})
-        put(
-            catalog,
-            "instrument",
-            dict(
-                spec=updated.model_dump(mode="json"),
-                secret=saved.get("secret"),
-                verified=None,
-                next=None,
-            ),
+        entry = dict(
+            spec=updated.model_dump(mode="json"),
+            secret=saved.get("secret"),
+            verified=None,
+            next=None,
         )
         plans = get(settings, "instrument_schedules", {})
         for p in plans.values():
             p.update(enabled=False, next_run=None)
-        put(settings, "instrument_schedules", plans)
+        with db.begin() as c:
+            c.execute(catalog.delete().where(catalog.c.key == "instrument"))
+            c.execute(catalog.insert().values(key="instrument", data=entry))
+            c.execute(settings.delete().where(settings.c.key == "instrument_schedules"))
+            c.execute(
+                settings.insert().values(key="instrument_schedules", data=plans)
+            )
         instrument_previews.clear()
         log("instrument_sql", "updated")
         return "บันทึก SQL อุปกรณ์แล้ว · ปิดส่งอัตโนมัติทุกปีงบ"
@@ -1921,12 +1947,8 @@ def save_opd_schedule(auto: bool, send: Schedule):
 def save(s: Settings):
     with exclusive(), road_exclusive():
         existing = config()
-        s.auto = existing.auto
+        s.auto = False
         s.send = existing.send
-        if s.auto and (
-            not s.code or s.code == "00000" or not any(d.submit for d in s.departments)
-        ):
-            raise HTTPException(409, "ปิดส่งอัตโนมัติในหน้าส่งเวลารอคอยก่อนเปลี่ยนการตั้งค่านี้")
         if not DEMO:
 
             def identity(items):

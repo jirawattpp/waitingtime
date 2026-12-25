@@ -1086,8 +1086,8 @@ function Instruments({ run, live, demo, M }) {
         <article className="sqlEditor">
           <h2>SQL สำหรับอุปกรณ์ สสจ.</h2>
           <p>
-            ใช้คำสั่ง SELECT/WITH ชุดเดียว คงตัวแปร :hospcode, :fiscal_year,
-            :start_date, :end_date การบันทึกจะปิดส่งอัตโนมัติทุกปีงบ
+            ใช้คำสั่ง SELECT/WITH ชุดเดียว คงตัวแปร :start_date และ :end_date ไว้
+            การบันทึกจะปิดส่งอัตโนมัติทุกปีงบ
           </p>
           <textarea
             aria-label="SQL อุปกรณ์"
@@ -1354,12 +1354,12 @@ function Admin() {
     <a
       key={href}
       className={path === href ? "primary" : ""}
-      aria-disabled={!d}
+      aria-disabled={busy || !d}
       href={href}
       onClick={(e) => {
         if (!full && !e.ctrlKey && !e.metaKey) {
           e.preventDefault();
-          if (d) go(href);
+          if (!busy && d) go(href);
         } else {
           setDrawerOpen(false);
         }
@@ -1372,9 +1372,19 @@ function Admin() {
     <>
       <Header hospital={cfg?.hospital} demo={d?.demo} />
       {(busy || msg) && (
-        <p role="status" className="notice adminToast">
-          {busy ? "กำลังดำเนินการ…" : msg}
-        </p>
+        <div role="status" className="notice adminToast">
+          <span>{busy ? "กำลังดำเนินการ…" : msg}</span>
+          {!busy && (
+            <button
+              type="button"
+              className="adminToastClose"
+              aria-label="ปิดการแจ้งเตือน"
+              onClick={() => M("")}
+            >
+              ×
+            </button>
+          )}
+        </div>
       )}
       <main className="adminMain">
         <div className="adminBar">

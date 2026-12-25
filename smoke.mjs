@@ -272,6 +272,8 @@ try {
   await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").fill("150");
   await page.getByText("บันทึกการตั้งค่า").click();
   await page.getByText("บันทึกแล้ว").waitFor();
+  await page.getByRole("button", { name: "ปิดการแจ้งเตือน" }).click();
+  assert.equal(await page.locator(".adminToast").count(), 0);
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,

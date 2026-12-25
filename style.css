@@ -493,12 +493,28 @@ pre {
 }
 .adminToast {
   position: fixed;
-  top: 86px;
+  top: auto;
+  bottom: 20px;
   right: 20px;
   z-index: 40;
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   max-width: min(440px, calc(100vw - 32px));
   box-shadow: 0 8px 24px rgba(7, 60, 67, 0.18);
+}
+.adminToastClose {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 2px 6px;
+  font-size: 18px;
+  line-height: 1;
+}
+.adminToastClose:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: inherit;
 }
 .adminBackdrop {
   display: none;
@@ -539,9 +555,10 @@ pre {
     z-index: 45;
   }
   .adminToast {
-    top: 12px;
-    right: 12px;
-    left: 12px;
+    top: auto;
+    bottom: 14px;
+    right: 14px;
+    left: 14px;
     max-width: none;
   }
 }

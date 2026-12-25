@@ -309,12 +309,16 @@ def test_login_hint_guards(client, monkeypatch):
         client.get("/api/login-hint", headers={"host": "192.168.1.10:8185"}).json()
         == {"password": ""}
     )
-    # Blocked when ALLOW_LIVE=yes
+    # Blocked when ALLOW_LIVE=yes (even in DEMO mode)
     monkeypatch.setenv("ALLOW_LIVE", "yes")
+    assert client.get("/api/login-hint", headers={"host": "localhost:8185"}).json() == {
+        "password": ""
+    }
     monkeypatch.setattr(m, "DEMO", False)
     assert client.get("/api/login-hint", headers={"host": "localhost:8185"}).json() == {
         "password": ""
     }
+    monkeypatch.setattr(m, "DEMO", True)
     monkeypatch.setenv("ALLOW_LIVE", "no")
     # Blocked when DB_PASSWORD is set
     monkeypatch.setenv("DB_PASSWORD", "secret")
@@ -1023,23 +1027,28 @@ def test_instrument_sql_endpoint(client):
     assert info["raw_sql"] == default_sql
     assert info["default_sql"] == default_sql
 
-    # Reject non-SELECT and multi-statement SQL
-    for bad in ("DELETE FROM ovst", "SELECT COUNT(*) FROM ovst; SELECT 1"):
-        r = client.post(
-            "/api/instrument/sql",
-            headers=headers,
-            json={"sql": bad, "base": default_sql},
-        )
-        assert r.status_code == 422
-
-    # Save valid custom SQL -> disables active instrument_schedules
+    # Reject non-SELECT, multi-statement, and missing :start_date/:end_date SQL without mutating state
     m.put(
         m.settings,
         "instrument_schedules",
         {"2569": dict(m.instrument.DeliverySchedule(enabled=True).model_dump(), next="2026-12-26T02:00:00+07:00")},
     )
-    custom = "SELECT :hospcode AS hospcode, :fiscal_year AS fiscal_year, COUNT(*) AS qty FROM ovst WHERE vstdate BETWEEN :start_date AND :end_date"
     try:
+        for bad in (
+            "DELETE FROM ovst",
+            "SELECT COUNT(*) FROM ovst; SELECT 1",
+            "SELECT COUNT(*) AS qty FROM ovst",
+        ):
+            r = client.post(
+                "/api/instrument/sql",
+                headers=headers,
+                json={"sql": bad, "base": default_sql},
+            )
+            assert r.status_code == 422
+            assert client.get("/api/instrument").json()["raw_sql"] == default_sql
+            assert m.get(m.settings, "instrument_schedules")["2569"]["enabled"]
+
+        custom = "SELECT :hospcode AS hospcode, :fiscal_year AS fiscal_year, COUNT(*) AS qty FROM ovst WHERE vstdate BETWEEN :start_date AND :end_date"
         ok = client.post(
             "/api/instrument/sql",
             headers=headers,
@@ -1050,13 +1059,14 @@ def test_instrument_sql_endpoint(client):
         assert updated["raw_sql"] == custom
         assert not m.get(m.settings, "instrument_schedules")["2569"]["enabled"]
 
-        # Stale base -> 409 conflict
+        # Stale base -> 409 conflict without mutating SQL
         stale = client.post(
             "/api/instrument/sql",
             headers=headers,
             json={"sql": default_sql, "base": default_sql},
         )
         assert stale.status_code == 409
+        assert client.get("/api/instrument").json()["raw_sql"] == custom
 
         # Restore default with current base
         restored = client.post(
@@ -1068,3 +1078,21 @@ def test_instrument_sql_endpoint(client):
         assert client.get("/api/instrument").json()["raw_sql"] == default_sql
     finally:
         m.put(m.settings, "instrument_schedules", {})
+
+
+def test_settings_save_not_deadlocked_by_legacy_opd_auto(client, monkeypatch):
+    client.cookies.clear()
+    assert client.post(
+        "/api/login", headers=headers, json={"password": m.password}
+    ).is_success
+    prior = m.config().model_dump()
+    try:
+        monkeypatch.setattr(m, "DEMO", False)
+        monkeypatch.setenv("ALLOW_LIVE", "yes")
+        m.put(m.settings, "config", dict(prior, auto=True))
+        updated = dict(prior, code="00000")
+        r = client.post("/api/settings", headers=headers, json=updated)
+        assert r.status_code == 200
+        assert not m.config().auto
+    finally:
+        m.put(m.settings, "config", prior)
