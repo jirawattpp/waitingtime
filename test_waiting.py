@@ -1,5 +1,5 @@
 import os, tempfile
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 import pytest, httpx
 from fastapi.testclient import TestClient
@@ -1096,3 +1096,63 @@ def test_settings_save_not_deadlocked_by_legacy_opd_auto(client, monkeypatch):
         assert not m.config().auto
     finally:
         m.put(m.settings, "config", prior)
+
+
+def test_heatmap_logic_and_api(client):
+    from flow import build_heatmap
+
+    d1 = date(2026, 12, 24)
+    d2 = date(2026, 12, 25)
+
+    def snap(total, home=0, admit=0, refer=0):
+        return {
+            "groups": {
+                "all": {
+                    "total": total,
+                    "nodes": {
+                        "home": {"record": home},
+                        "admit": {"record": admit},
+                        "refer": {"record": refer},
+                    },
+                },
+                "outpatient": {"total": total, "nodes": {"home": {"record": home}}},
+                "er": {"total": 0, "nodes": {}},
+                "admit": {"total": admit, "nodes": {}},
+                "refer": {"total": refer, "nodes": {}},
+            }
+        }
+
+    rows = {
+        "2026-12-24T08": snap(10, home=2),
+        "2026-12-24T09": snap(45, home=10, admit=2, refer=1),
+        "2026-12-24T10": snap(70, home=30),
+        # gap at 11:00 -> hour 10 arrival must be None, hour 11 arrival must be None
+        "2026-12-24T12": snap(120, home=80),
+        "2026-12-25T08": snap(5, home=1),
+    }
+    live = dict(day="2026-12-25", time="2026-12-25T08:35:00+07:00", **snap(23, home=4))
+    hm = build_heatmap(rows, [d1, d2], "all", live=live, today_day=d2)
+    assert hm["days"] == ["2026-12-24", "2026-12-25"]
+    # Day 1 arrivals: hour 8 -> 45-10=35, hour 9 -> 70-45=25, hour 10 -> None (missing 11)
+    assert hm["arrivals"][0][8] == 35
+    assert hm["arrivals"][0][9] == 25
+    assert hm["arrivals"][0][10] is None
+    assert hm["arrivals"][0][11] is None
+    # Day 2 current hour 8 uses live snapshot: 23-5=18
+    assert hm["arrivals"][1][8] == 18
+    # Active density: 2026-12-24T09 has 45 - (10+2+1) = 32
+    assert hm["active"][0][9] == 32
+    assert hm["summary"]["arrivals"]["max"] == 35
+    assert hm["summary"]["arrivals"]["peak_day"] == "2026-12-24"
+    assert hm["summary"]["arrivals"]["peak_hour"] == 8
+
+    # Public routes & API
+    assert client.get("/heatmap").status_code == 200
+    res = client.get("/api/heatmap?days=7&group=all")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["days"]) == 7
+    assert len(body["arrivals"]) == 7 and len(body["arrivals"][0]) == 24
+    assert len(body["active"]) == 7 and len(body["active"][0]) == 24
+    assert body["summary"]["arrivals"]["max"] > 0
+    assert client.get("/api/heatmap?days=7&group=invalid").status_code == 422

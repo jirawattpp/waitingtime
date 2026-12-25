@@ -565,3 +565,35 @@ pre {
     max-width: none;
   }
 }
+
+.heatmapControls .row {
+  margin: 0 0 10px;
+}
+.heatmapCards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+.heatmapCards > div {
+  background: white;
+  border: 1px solid #dbe6e7;
+  border-radius: 14px;
+  padding: 18px 22px;
+  min-width: 0;
+}
+.heatmapCards b {
+  display: block;
+  font-size: 30px;
+  margin: 4px 0;
+  color: #0d3a42;
+}
+.heatmapCanvas {
+  width: 100%;
+}
+@media (max-width: 760px) {
+  .heatmapCards {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+}

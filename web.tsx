@@ -1,4 +1,5 @@
 import Accident from "./accident";
+import { Heatmap } from "./heatmap";
 import { version as appVersion } from "./version.json";
 import React, { useEffect, useRef, useState } from "react";
 import { Flow } from "./flow";
@@ -76,6 +77,7 @@ function Header({ hospital = "โรงพยาบาลวังทอง", de
         {path === "/" ? (
           <>
             <a href="/flow">ผังผู้ป่วย</a>
+            <a href="/heatmap">Heat Map</a>
             <button
               title="เต็มหน้าจอ"
               onClick={() =>
@@ -1776,6 +1778,8 @@ function Admin() {
 createRoot(document.getElementById("root")!).render(
   path === "/" ? (
     <Dashboard />
+  ) : path === "/heatmap" ? (
+    <Heatmap />
   ) : path === "/flow" || path === "/admin/flow" ? (
     <Flow />
   ) : path === "/login" ? (

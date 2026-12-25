@@ -4,7 +4,7 @@ from pathlib import Path
 import reports
 import base64
 import instrument
-from flow import snapshot, Diagram, mapped
+from flow import snapshot, Diagram, mapped, build_heatmap, demo_hourly_history, FILTERS as FLOW_FILTERS
 from cryptography.fernet import Fernet
 from pymysql import MySQLError
 import hashlib
@@ -1323,6 +1323,46 @@ def public_stat(row, goal):
     return public
 
 
+@app.get("/api/heatmap")
+def heatmap_data(days_count: int = 14, group: str = "all", days: int | None = None):
+    n = days if days is not None else days_count
+    if not 1 <= n <= 31:
+        raise HTTPException(422, "เลือกช่วงได้ 1–31 วัน")
+    if group not in FLOW_FILTERS:
+        raise HTTPException(422, "กลุ่มผู้รับบริการไม่ถูกต้อง")
+    current = now()
+    end_day = current.date()
+    start_day = end_day - timedelta(days=n - 1)
+    day_list = [start_day + timedelta(days=i) for i in range(n)]
+    lo, hi = f"{start_day}T00", f"{end_day}T23"
+    with db.connect() as c:
+        stored = {
+            k: data
+            for k, data in c.execute(
+                select(flow_hours.c.key, flow_hours.c.data).where(
+                    flow_hours.c.key.between(lo, hi)
+                )
+            )
+        }
+    has_real = len(stored) > 0
+    if DEMO and len(stored) < 24:
+        merged = demo_hourly_history(day_list, end_day, current.hour)
+        merged.update(stored)
+        stored = merged
+    cached = get(settings, "flow", {})
+    live = (
+        public_flow(cached, get(settings, "diagram", {}))
+        if cached.get("day") == str(end_day)
+        else None
+    )
+    return dict(
+        hospital=config().hospital,
+        demo=DEMO,
+        has_real_data=has_real,
+        **build_heatmap(stored, day_list, group, live=live, today_day=end_day),
+    )
+
+
 @app.get("/api/flow")
 def flow_data(hour: str = "", calendar_day: date | None = None):
     current = now()
@@ -2059,6 +2099,7 @@ def health():
 
 @app.get("/")
 @app.get("/flow")
+@app.get("/heatmap")
 @app.get("/login")
 @app.get("/admin")
 @app.get("/admin/{page:path}")

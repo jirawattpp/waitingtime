@@ -484,6 +484,7 @@ export function Flow() {
           {data?.demo && <strong>ข้อมูลจำลอง</strong>}
           <span className="space" />
           <a href="/">หน้าหลัก</a>
+          <a href="/heatmap">Heat Map</a>
           <a href={admin ? "/admin/settings" : "/admin"}>
             {admin ? "ตั้งค่าระบบ" : "ผู้ดูแลระบบ"}
           </a>

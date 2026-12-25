@@ -233,3 +233,162 @@ def snapshot(day, s, cfg):
             dict(day=day, deps=deps),
         )
         return capture(c.fetchall(), missing, rooms)
+
+
+def _group_total(snap, group):
+    g = (snap or {}).get("groups", {}).get(group)
+    return int(g["total"]) if g and "total" in g else None
+
+
+def _group_active(snap, group):
+    g = (snap or {}).get("groups", {}).get(group)
+    if not g or "total" not in g:
+        return None
+    total = int(g["total"])
+    if group in ("admit", "refer"):
+        return total
+    nodes = g.get("nodes") or {}
+    exited = sum(
+        sum(int(v) for v in (nodes.get(n) or {}).values())
+        for n in ("home", "admit", "refer")
+    )
+    return max(0, total - exited)
+
+
+def build_heatmap(rows_by_key, days_list, group="all", live=None, today_day=None):
+    if group not in FILTERS:
+        raise ValueError("invalid group")
+    live_hour = None
+    live_total = None
+    if live and today_day and live.get("day") == str(today_day) and live.get("time"):
+        try:
+            live_hour = int(str(live["time"])[11:13])
+            live_total = _group_total(live, group)
+        except (ValueError, IndexError):
+            live_hour = None
+    day_keys = [str(d) for d in days_list]
+    arrivals = []
+    active = []
+    for d in days_list:
+        ds = str(d)
+        row_arr = []
+        row_act = []
+        for h in range(24):
+            snap = rows_by_key.get(f"{ds}T{h:02}")
+            row_act.append(_group_active(snap, group))
+            t_cur = _group_total(snap, group)
+            val = None
+            if t_cur is not None:
+                if h < 23:
+                    t_next = _group_total(rows_by_key.get(f"{ds}T{h + 1:02}"), group)
+                    if t_next is not None and t_next >= t_cur:
+                        val = t_next - t_cur
+                if val is None and d == today_day and live_hour == h and live_total is not None and live_total >= t_cur:
+                    val = live_total - t_cur
+            row_arr.append(val)
+        arrivals.append(row_arr)
+        active.append(row_act)
+
+    def summarize_matrix(matrix):
+        best = (-1, None, None)
+        filled = 0
+        col_sum = [0] * 24
+        col_cnt = [0] * 24
+        for di, row in enumerate(matrix):
+            for h, v in enumerate(row):
+                if v is None:
+                    continue
+                filled += 1
+                col_sum[h] += v
+                col_cnt[h] += 1
+                if v > best[0]:
+                    best = (v, day_keys[di], h)
+        avg_by_hour = [
+            round(col_sum[h] / col_cnt[h], 1) if col_cnt[h] else None
+            for h in range(24)
+        ]
+        busiest = max(
+            ((v, h) for h, v in enumerate(avg_by_hour) if v is not None),
+            default=(0, None),
+        )
+        return dict(
+            max=max(0, best[0]),
+            peak_day=best[1],
+            peak_hour=best[2],
+            filled_cells=filled,
+            avg_by_hour=avg_by_hour,
+            busiest_avg=busiest[0],
+            busiest_avg_hour=busiest[1],
+        )
+
+    return dict(
+        days=day_keys,
+        hours=list(range(24)),
+        group=group,
+        arrivals=arrivals,
+        active=active,
+        summary=dict(
+            arrivals=summarize_matrix(arrivals),
+            active=summarize_matrix(active),
+        ),
+    )
+
+
+def demo_hourly_history(days_list, today_day, current_hour):
+    """Deterministic hospital OPD circadian curve for DEMO heatmap fallback."""
+    import random
+
+    curve = [
+        2, 1, 1, 1, 2, 4, 12, 34, 68, 86, 79, 54,
+        28, 49, 44, 31, 18, 12, 9, 7, 5, 4, 3, 2,
+    ]
+    out = {}
+    for d in days_list:
+        rng = random.Random(int(d.strftime("%Y%m%d")) + 71)
+        wknd = 0.42 if d.weekday() >= 5 else (1.15 if d.weekday() == 0 else 1.0)
+        cum_all = 0
+        cum_er = 0
+        cum_admit = 0
+        cum_refer = 0
+        max_h = current_hour if d == today_day else 23
+        for h in range(max_h + 1):
+            add_all = max(0, int(round(curve[h] * wknd * rng.uniform(0.82, 1.18))))
+            add_er = max(0, int(round(add_all * (0.35 if h < 7 or h >= 17 else 0.08))))
+            add_admit = max(0, int(round(add_all * 0.03)))
+            add_refer = max(0, int(round(add_all * 0.008)))
+            in_flight = max(1, int(round(add_all * (1.35 if 8 <= h <= 11 else 0.9))))
+            cum_all += add_all
+            cum_er += add_er
+            cum_admit += add_admit
+            cum_refer += add_refer
+            active_all = min(cum_all, in_flight)
+            exited_all = max(0, cum_all - active_all)
+            home_all = max(0, exited_all - cum_admit - cum_refer)
+            cum_opd = max(0, cum_all - cum_er)
+            active_opd = min(cum_opd, max(0, int(round(active_all * 0.9))))
+            home_opd = max(0, cum_opd - active_opd)
+            active_er = min(cum_er, max(0, active_all - active_opd))
+            home_er = max(0, cum_er - active_er)
+            out[f"{d}T{h:02}"] = {
+                "groups": {
+                    "all": {
+                        "total": cum_all,
+                        "nodes": {
+                            "home": {"record": home_all},
+                            "admit": {"record": cum_admit},
+                            "refer": {"record": cum_refer},
+                        },
+                    },
+                    "outpatient": {
+                        "total": cum_opd,
+                        "nodes": {"home": {"record": home_opd}},
+                    },
+                    "er": {
+                        "total": cum_er,
+                        "nodes": {"home": {"record": home_er}},
+                    },
+                    "admit": {"total": cum_admit, "nodes": {}},
+                    "refer": {"total": cum_refer, "nodes": {}},
+                }
+            }
+    return out
