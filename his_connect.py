@@ -474,7 +474,7 @@ def transmit(
     secret_key: str,
     hospcode: str,
     rows: list[dict],
-    version: str = "1.1.0",
+    version: str = "1.2.0",
 ) -> tuple[str, dict]:
     base = validate_url(base_url)
     if not rows:

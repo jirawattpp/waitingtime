@@ -175,6 +175,16 @@ try {
     Math.abs(navXAdmin - navXDashboard) < 1,
     `topNav shifted between / (${navXDashboard}) and /admin (${navXAdmin})`,
   );
+  // Verify brand & topNav stay on the exact same top row at medium/split-pane width (820px)
+  await page.setViewportSize({ width: 820, height: 900 });
+  const brandBox820 = await page.locator(".brand").boundingBox();
+  const navBox820 = await page.locator(".topNav").boundingBox();
+  assert(
+    Math.abs(brandBox820.y - navBox820.y) < 20 &&
+      navBox820.x >= brandBox820.x + brandBox820.width,
+    `topNav wrapped below brand at 820px: brand=${JSON.stringify(brandBox820)} nav=${JSON.stringify(navBox820)}`,
+  );
+  await page.setViewportSize({ width: 1440, height: 960 });
   const side = page.locator(".adminSide");
   const sideX = (await side.boundingBox()).x;
   const checkSideStable = async () => {

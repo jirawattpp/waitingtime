@@ -56,6 +56,11 @@ function hourLabel(h: number | null | undefined) {
   return `${a}:00–${b}:00`;
 }
 
+const THAI_COLLATOR = new Intl.Collator("th", {
+  numeric: true,
+  sensitivity: "base",
+});
+
 function clipName(s: string, maxLen: number) {
   return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
 }
@@ -94,10 +99,21 @@ export function Heatmap() {
   useEffect(() => {
     if (!data || !mapRef.current) return;
     const chart = echarts.init(mapRef.current);
-    const depts: any[] = data.departments || [];
+    const depts: any[] = [...(data.departments || [])].sort(
+      (a, b) =>
+        THAI_COLLATOR.compare(String(a.name || ""), String(b.name || "")) ||
+        String(a.code || "").localeCompare(String(b.code || "")),
+    );
+    const nameCounts = new Map<string, number>();
+    depts.forEach((d) =>
+      nameCounts.set(d.name, (nameCounts.get(d.name) || 0) + 1),
+    );
     const narrow = window.innerWidth < 760;
     const yLabels = depts.map((d) =>
-      clipName(`${d.code} ${d.name}`, narrow ? 15 : 24),
+      clipName(
+        (nameCounts.get(d.name) || 0) > 1 ? `${d.name} (${d.code})` : d.name,
+        narrow ? 16 : 24,
+      ),
     );
     const xLabels = Array.from({ length: 24 }, (_, h) =>
       String(h).padStart(2, "0"),

@@ -238,6 +238,25 @@ def snapshot(day, s, cfg):
 HEATMAP_MODES = ("spclty", "kskdepartment")
 
 
+_THAI_LEAD_VOWELS = frozenset("เแโใไ")
+_THAI_TONES = frozenset("\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
+
+
+def _thai_sort_key(text: str) -> tuple[str, str]:
+    s = text.strip().casefold()
+    chars = list(s)
+    i = 0
+    n = len(chars)
+    while i + 1 < n:
+        if chars[i] in _THAI_LEAD_VOWELS and "\u0e01" <= chars[i + 1] <= "\u0e2e":
+            chars[i], chars[i + 1] = chars[i + 1], chars[i]
+            i += 2
+        else:
+            i += 1
+    primary = "".join(c for c in chars if c not in _THAI_TONES)
+    return (primary, s)
+
+
 def build_dept_heatmap(raw_rows, day_count: int, by: str = "spclty"):
     if by not in HEATMAP_MODES:
         raise ValueError("invalid mode")
@@ -292,7 +311,7 @@ def build_dept_heatmap(raw_rows, day_count: int, by: str = "spclty"):
             )
         )
 
-    departments.sort(key=lambda d: (d["name"], d["code"]))
+    departments.sort(key=lambda d: (_thai_sort_key(d["name"]), d["code"]))
     busiest_hour = (
         max(range(24), key=lambda h: hour_totals[h]) if total_visits else None
     )

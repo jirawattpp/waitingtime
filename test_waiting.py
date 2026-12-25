@@ -1105,18 +1105,23 @@ def test_heatmap_logic_and_api(client):
         {"code": "01", "name": "ตรวจโรคทั่วไป", "hr": 8, "cnt": 30},
         {"code": "01", "name": "ตรวจโรคทั่วไป", "hr": 9, "cnt": 50},
         {"code": "12", "name": "ฉุกเฉิน", "hr": 22, "cnt": 12},
+        {"code": "18", "name": "คลินิกเบาหวาน/ความดัน", "hr": 9, "cnt": 15},
+        {"code": "17", "name": "คลินิกอายุรกรรม", "hr": 9, "cnt": 10},
+        {"code": "30", "name": "คลินิกทันตกรรม", "hr": 10, "cnt": 8},
+        {"code": "23", "name": "คลินิกฝากครรภ์/สูติ", "hr": 10, "cnt": 5},
     ]
     hm = build_dept_heatmap(raw, day_count=2, by="spclty")
     assert hm["by"] == "spclty" and hm["day_count"] == 2
-    # Sorted alphabetically by department name: ฉุกเฉิน < ตรวจโรคทั่วไป
-    assert [d["code"] for d in hm["departments"]] == ["12", "01"]
-    assert hm["departments"][1]["total"] == 80
-    assert hm["departments"][1]["counts"][9] == 50
-    assert hm["departments"][1]["avg"][9] == 25.0
+    # Proper Thai alphabetical order: ท < บ (เบาหวาน) < ฝ < อ, then ฉ < ต
+    assert [d["code"] for d in hm["departments"]] == ["30", "18", "23", "17", "12", "01"]
+    opd = next(d for d in hm["departments"] if d["code"] == "01")
+    assert opd["total"] == 80
+    assert opd["counts"][9] == 50
+    assert opd["avg"][9] == 25.0
     assert hm["summary"]["peak_dept"] == "ตรวจโรคทั่วไป"
     assert hm["summary"]["peak_hour"] == 9
     assert hm["summary"]["peak_value"] == 50
-    assert hm["summary"]["total_visits"] == 92
+    assert hm["summary"]["total_visits"] == 130
 
     # Public routes & API for both spclty and kskdepartment
     assert client.get("/heatmap").status_code == 200
