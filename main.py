@@ -782,19 +782,32 @@ def his_connect_settings(body: dict):
         at = str(body.get("at") or plan["at"]).strip()
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
             raise HTTPException(422, "กรอกเวลาในรูปแบบ HH:MM (00:00–23:59)")
-        api_raw = str(body.get("api_key") or "").strip()
-        sec_raw = str(body.get("secret_key") or "").strip()
-        api_secret = plan["api_secret"]
-        secret_secret = plan["secret_secret"]
-        if api_raw:
-            if not api_raw.isascii() or not api_raw.isprintable() or len(api_raw) > 512:
-                raise HTTPException(422, "รูปแบบ API Key ไม่ถูกต้อง")
-            api_secret = cipher().encrypt(api_raw.encode()).decode()
-        if sec_raw:
-            if not sec_raw.isascii() or not sec_raw.isprintable() or len(sec_raw) > 512:
-                raise HTTPException(422, "รูปแบบ Secret Key ไม่ถูกต้อง")
-            secret_secret = cipher().encrypt(sec_raw.encode()).decode()
-        auto = bool(body.get("auto"))
+        origin_changed = his_connect.url_origin(url) != his_connect.url_origin(plan["url"])
+        api_secret = None if origin_changed else plan["api_secret"]
+        secret_secret = None if origin_changed else plan["secret_secret"]
+        for field, label in (("api_key", "API Key"), ("secret_key", "Secret Key")):
+            raw_val = body.get(field, "")
+            if raw_val is None:
+                raw_val = ""
+            if not isinstance(raw_val, str):
+                raise HTTPException(422, f"รูปแบบ {label} ไม่ถูกต้อง")
+            val = raw_val.strip()
+            if not val:
+                continue
+            if (
+                val == "****"
+                or any(ch.isspace() for ch in val)
+                or not val.isascii()
+                or not val.isprintable()
+                or len(val) > 512
+            ):
+                raise HTTPException(422, f"รูปแบบ {label} ไม่ถูกต้อง")
+            enc = cipher().encrypt(val.encode()).decode()
+            if field == "api_key":
+                api_secret = enc
+            else:
+                secret_secret = enc
+        auto = False if (origin_changed and not (api_secret and secret_secret)) else bool(body.get("auto"))
         if auto:
             code = config().code
             if (
@@ -1646,17 +1659,17 @@ def heatmap_data(days_count: int = 14, group: str = "all", days: int | None = No
                 )
             )
         }
-    has_real = len(stored) > 0
+    has_real = len(stored) >= 24 if DEMO else len(stored) > 0
     if DEMO and len(stored) < 24:
-        merged = demo_hourly_history(day_list, end_day, current.hour)
-        merged.update(stored)
-        stored = merged
-    cached = get(settings, "flow", {})
-    live = (
-        public_flow(cached, get(settings, "diagram", {}))
-        if cached.get("day") == str(end_day)
-        else None
-    )
+        stored = demo_hourly_history(day_list, end_day, current.hour)
+        live = None
+    else:
+        cached = get(settings, "flow", {})
+        live = (
+            public_flow(cached, get(settings, "diagram", {}))
+            if cached.get("day") == str(end_day)
+            else None
+        )
     return dict(
         hospital=config().hospital,
         demo=DEMO,
@@ -2099,7 +2112,7 @@ def instrument_tick():
 
 @app.post("/api/database", dependencies=auth)
 def database(body: dict, save: bool = False):
-    with exclusive(), road_exclusive():
+    with exclusive(), road_exclusive(), hc_exclusive():
         if save and DEMO:
             raise HTTPException(409, "โหมดจำลองทดสอบได้เท่านั้น เลือก DATA_MODE=xe4 เพื่อบันทึก")
         if not body.get("host"):
@@ -2161,6 +2174,7 @@ def database(body: dict, save: bool = False):
                     c.execute(settings.delete().where(settings.c.key == key))
                     c.execute(settings.insert().values(key=key, data=val))
             log("database", "updated")
+            hc_checks.clear()
         return (
             "บันทึกแล้ว • ปิดส่งอัตโนมัติแล้ว" if save else "เชื่อมต่อและตรวจ SQL ผ่าน"
         ) + f" • พบ {len(rooms)} ห้อง"
@@ -2295,7 +2309,7 @@ def save_opd_schedule(auto: bool, send: Schedule):
 
 @app.post("/api/settings", dependencies=auth)
 def save(s: Settings):
-    with exclusive(), road_exclusive():
+    with exclusive(), road_exclusive(), hc_exclusive():
         existing = config()
         s.auto = False
         s.send = existing.send
@@ -2321,6 +2335,7 @@ def save(s: Settings):
                     last_auto_day=None,
                 ),
             )
+            hc_checks.clear()
         log("settings", "updated", before=config().model_dump(), after=s.model_dump())
         put(settings, "config", s.model_dump())
     return "บันทึกแล้ว"

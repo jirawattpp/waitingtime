@@ -227,7 +227,7 @@ export function Heatmap() {
       series: [
         {
           type: "bar",
-          data: avg.map((v) => v ?? 0),
+          data: avg,
           itemStyle: {
             color: metric === "arrivals" ? "#0f8c7a" : "#256d96",
             borderRadius: [4, 4, 0, 0],
@@ -350,7 +350,7 @@ export function Heatmap() {
 
             <article className="heatmapBox">
               <h2>
-                ตารางความหนาแน่นรายชั่วโมง · {GROUPS[group]} ({days} วันล่าสุด)
+                ตารางความหนาแน่นรายชั่วโมง · {GROUPS[data.group] ?? GROUPS[group]} ({data.days.length} วันล่าสุด)
               </h2>
               <div
                 ref={mapRef}

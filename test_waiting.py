@@ -1162,17 +1162,29 @@ def test_his_connect_protocol():
     import gzip, json
     import his_connect as hc
 
-    # SQL validation
+    # SQL validation + verify all 3 default SQLs pass check_sql
     for bad in (
         "DELETE FROM ovst WHERE vstdate = :visit_date",
         "SELECT * FROM ovst WHERE vstdate = :visit_date; SELECT 1",
         "SELECT * FROM ovst",
+        "SELECT REPEAT('a', 1000000) FROM ovst WHERE vstdate = :visit_date",
     ):
         with pytest.raises(ValueError):
             hc.check_sql(bad)
-    assert ":visit_date" in hc.VISITS_SQL
-    assert ":visit_date" in hc.STAGES_SQL
-    assert ":visit_date" in hc.DIAG_SQL
+    for default_q in (hc.VISITS_SQL, hc.STAGES_SQL, hc.DIAG_SQL):
+        assert "%(visit_date)s" in hc.check_sql(default_q)
+
+    # URL validation: reject http, userinfo, private IPs, untrusted hosts
+    for bad_url in (
+        "http://nrefer.moph.go.th/api/his",
+        "https://user:pass@nrefer.moph.go.th/api/his",
+        "https://127.0.0.1/api/his",
+        "https://169.254.169.254/latest/meta-data",
+        "https://evil.example.com/api/his",
+    ):
+        with pytest.raises(ValueError):
+            hc.validate_url(bad_url)
+    assert hc.validate_url("https://nrefer.moph.go.th/api/his/") == "https://nrefer.moph.go.th/api/his"
 
     # Payload assembly matching superpck/his-connect service-time.ts
     visits = [
@@ -1205,13 +1217,15 @@ def test_his_connect_protocol():
             "clinic_name": "ฉุกเฉิน",
             "type_out": "1",
             "result_code_local": "00",
-            "er_leave_datetime": "2026-12-24 08:45:00",
-            "disc_date_er": None,
+            "er_leave_datetime": None,
+            "disc_date_er": timedelta(hours=8, minutes=45),
         },
     ]
     stages = [
         {"vn": "6901010002", "stage_code": "SCR", "time_start": "2026-12-24 09:20:00", "time_end": None},
         {"vn": "6901010002", "stage_code": "SERVICE", "time_start": "2026-12-24 09:15:00", "time_end": "2026-12-24 10:10:00"},
+        # Later open SERVICE row must not shadow earlier completed time_end
+        {"vn": "6901010002", "stage_code": "SERVICE", "time_start": "2026-12-24 10:15:00", "time_end": None},
     ]
     diags = [
         {"vn": "6901010002", "DIAGCODE": "J00", "DIAGTYPE": "1"},
@@ -1268,6 +1282,27 @@ def test_his_connect_protocol():
         )
     assert state == "rejected" and info["http_status"] == 422
 
+    # Non-2xx (302/404/429) must NEVER be classified as ok
+    for code in (302, 404, 429):
+        with patch.object(
+            httpx.Client,
+            "post",
+            side_effect=[
+                httpx.Response(200, json={"token": "jwt.fake.token"}),
+                httpx.Response(code, text="<html>error</html>"),
+            ],
+        ):
+            state, info = hc.transmit(
+                "https://nrefer.moph.go.th/api/his", "k", "s", "11256", rows, "1.1.0"
+            )
+        assert state == "failed" and info["http_status"] == code
+
+    # Empty rows -> ok with no fake http_status
+    state, info = hc.transmit(
+        "https://nrefer.moph.go.th/api/his", "k", "s", "11256", [], "1.1.0"
+    )
+    assert state == "ok" and info.get("http_status") is None
+
 
 def test_his_connect_admin_and_logs(client, monkeypatch):
     url = "/api/his-connect"
@@ -1300,6 +1335,36 @@ def test_his_connect_admin_and_logs(client, monkeypatch):
     raw_dump = client.get(url).text + str(m.get(m.settings, "his_connect"))
     assert "secret-api-key-val" not in raw_dump
     assert "secret-sec-key-val" not in raw_dump
+
+    # Reject non-string / masked placeholder keys
+    assert (
+        client.post(
+            url + "/settings",
+            headers=headers,
+            json={"url": "https://nrefer.moph.go.th/api/his", "api_key": "****"},
+        ).status_code
+        == 422
+    )
+    # Changing URL host must clear saved keys and prevent key exfiltration
+    r_host = client.post(
+        url + "/settings",
+        headers=headers,
+        json={"url": "https://referlink.moph.go.th/api/his", "at": "03:30", "auto": False},
+    )
+    assert r_host.is_success
+    assert not r_host.json()["has_api_key"] and not r_host.json()["has_secret_key"]
+    # Restore keys for remaining assertions
+    assert client.post(
+        url + "/settings",
+        headers=headers,
+        json={
+            "url": "https://nrefer.moph.go.th/api/his",
+            "api_key": "secret-api-key-val",
+            "secret_key": "secret-sec-key-val",
+            "at": "03:30",
+            "auto": False,
+        },
+    ).is_success
 
     # Save custom SQL & reject bad SQL
     assert (

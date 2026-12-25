@@ -1,9 +1,10 @@
 """HIS-Connect Type A (/service-time/save-service-time) query, assembly, and delivery."""
 
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import socket
 import time
 from urllib.parse import urlparse
 import httpx
-from engine import TZ, connect
+from engine import TZ, connect, env
 
 DEFAULT_URL = "https://nrefer.moph.go.th/api/his"
 PARAM = re.compile(r":(visit_date)\b")
@@ -26,7 +27,7 @@ VISITS_SQL = """SELECT
   spclty.provis_code AS clinic_code,
   spclty.name AS clinic_name,
   o.cur_dep AS clinic_local_code,
-  COALESCE(ksk.department, clinic.name) AS clinic_local_name,
+  ksk.department AS clinic_local_name,
   ovstost.export_code AS type_out,
   CASE
     WHEN (o.ovstost >= '01' AND o.ovstost <= '14') THEN '2'
@@ -42,7 +43,6 @@ VISITS_SQL = """SELECT
 FROM ovst o
 LEFT JOIN spclty ON o.spclty = spclty.spclty
 LEFT JOIN kskdepartment ksk ON o.cur_dep = ksk.depcode
-LEFT JOIN clinic ON o.cur_dep = clinic.clinic
 LEFT JOIN er_regist ON er_regist.vn = o.vn
 LEFT JOIN ovstost ON ovstost.ovstost = o.ovstost
 WHERE o.vstdate = :visit_date
@@ -115,21 +115,25 @@ SELECT
   NULL AS service_type,
   NULL AS clinic_code,
   NULL AS clinic_name,
-  COALESCE(r.review_start_datetime, q.rx_entry_at) AS time_start,
-  r.dispense_datetime AS time_end,
+  COALESCE(r.review_start_at, q.rx_entry_at) AS time_start,
+  r.dispense_at AS time_end,
   q.rx_entry_at AS order_time,
   NULL AS reference_type,
   NULL AS reference_code,
   NULL AS source_id
 FROM ovst o
-LEFT JOIN rx_stat r ON r.vn = o.vn
+LEFT JOIN (
+  SELECT vn, MAX(review_start_datetime) AS review_start_at, MAX(dispense_datetime) AS dispense_at
+  FROM rx_stat
+  GROUP BY vn
+) r ON r.vn = o.vn
 LEFT JOIN (
   SELECT vn, CASE WHEN COUNT(*) = 1 THEN MIN(service_begin_datetime) ELSE NULL END AS rx_entry_at
   FROM ovst_service_time
   WHERE ovst_service_time_type_code = 'OPD-RX-ENTRY'
   GROUP BY vn
 ) q ON q.vn = o.vn
-WHERE o.vstdate = :visit_date AND (r.dispense_datetime IS NOT NULL OR r.review_start_datetime IS NOT NULL OR q.rx_entry_at IS NOT NULL)
+WHERE o.vstdate = :visit_date AND (r.dispense_at IS NOT NULL OR r.review_start_at IS NOT NULL OR q.rx_entry_at IS NOT NULL)
 
 UNION ALL
 
@@ -175,15 +179,16 @@ SELECT
   'CASH' AS service_type,
   NULL AS clinic_code,
   NULL AS clinic_name,
-  COALESCE(r.bill_date_time, TIMESTAMP(r.bill_date, r.bill_time)) AS time_start,
-  COALESCE(r.bill_date_time, TIMESTAMP(r.bill_date, r.bill_time)) AS time_end,
+  r.bill_date_time AS time_start,
+  r.bill_date_time AS time_end,
   NULL AS order_time,
   NULL AS reference_type,
   NULL AS reference_code,
   CAST(r.finance_number AS CHAR) AS source_id
 FROM rcpt_print r
 JOIN ovst o ON o.vn = r.vn
-WHERE o.vstdate = :visit_date"""
+LEFT JOIN rcpt_abort a ON a.rcpno = r.rcpno
+WHERE o.vstdate = :visit_date AND r.bill_date_time IS NOT NULL AND a.rcpno IS NULL"""
 
 DIAG_SQL = """SELECT
   pt.cid AS cid,
@@ -212,39 +217,82 @@ DEFAULT_SQLS = {"visits": VISITS_SQL, "stages": STAGES_SQL, "diag": DIAG_SQL}
 def validate_url(url: str) -> str:
     clean = (url or "").strip().rstrip("/")
     parsed = urlparse(clean)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
-        raise ValueError("URL ต้องเป็น https:// ที่ถูกต้องและไม่มี query string")
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("URL ต้องเป็น https:// ที่ถูกต้อง ไม่มี userinfo หรือ query string")
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError("ไม่อนุญาตให้ใช้ IP address โดยตรง")
+    except ValueError as exc:
+        if "ไม่อนุญาต" in str(exc):
+            raise
+    extra_hosts = {
+        h.strip().lower()
+        for h in env("HIS_CONNECT_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    }
+    allowed = host == "moph.go.th" or host.endswith(".moph.go.th") or host in extra_hosts
+    if not allowed:
+        raise ValueError("URL ต้องอยู่ใต้โดเมน *.moph.go.th (หรือกำหนดใน HIS_CONNECT_ALLOWED_HOSTS)")
     return clean
+
+
+def url_origin(url: str) -> str:
+    p = urlparse(url)
+    return f"{p.scheme}://{p.netloc}".lower()
 
 
 def check_sql(sql: str) -> str:
     clean = re.sub(r"-- [^\r\n]*", "", sql or "").strip()
+    literals = list(re.finditer(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", clean))
+    for lit in literals:
+        if re.search(r":visit_date\b", lit.group(0), re.I):
+            raise ValueError("ห้ามใส่เครื่องหมายคำพูดครอบ :visit_date")
+    stripped = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "''", clean)
     if (
-        not re.match(r"(select|with)\s", clean, re.I)
+        not re.match(r"(select|with)\s", stripped, re.I)
         or re.search(
-            r"[;@#\\\x00]|/\*|--|\b(insert|update|delete|drop|alter|create|call|execute|into|outfile|dumpfile|load_file|sleep|benchmark|get_lock|release_lock|set|grant|revoke|truncate|lock|procedure|information_schema|performance_schema|mysql|sys)\b",
-            clean,
+            r"[;@#\\\x00]|/\*|--|\b(insert|update|delete|drop|alter|create|call|execute|into|outfile|dumpfile|load_file|sleep|benchmark|get_lock|release_lock|is_free_lock|is_used_lock|release_all_locks|master_pos_wait|repeat|set|grant|revoke|truncate|lock|procedure|information_schema|performance_schema|mysql|sys)\b",
+            stripped,
             re.I,
         )
-        or re.search(r":[a-z_]", PARAM.sub("?", clean), re.I)
+        or re.search(r":[a-z_]", PARAM.sub("?", stripped), re.I)
     ):
         raise ValueError("ต้องเป็นคำสั่ง SELECT/WITH อ่านอย่างเดียวชุดเดียว")
-    if ":visit_date" not in clean:
+    if not PARAM.search(stripped):
         raise ValueError("ต้องระบุตัวแปร :visit_date")
-    if re.search(r"['\"]\s*:visit_date\b", clean, re.I):
-        raise ValueError("ห้ามใส่เครื่องหมายคำพูดครอบ :visit_date")
     return PARAM.sub(r"%(\1)s", clean.replace("%", "%%"))
 
 
-def _fmt_dt(v):
+def _fmt_dt(v, fallback_date: str = ""):
     if v is None:
         return None
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, timedelta):
+        total_sec = int(v.total_seconds()) % 86400
+        hh, rem = divmod(total_sec, 3600)
+        mm, ss = divmod(rem, 60)
+        t_str = f"{hh:02d}:{mm:02d}:{ss:02d}"
+        return f"{fallback_date} {t_str}".strip() if fallback_date else t_str
     if isinstance(v, date):
         return v.strftime("%Y-%m-%d")
     s = str(v).strip()
-    return s or None
+    if not s:
+        return None
+    if fallback_date and re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", s):
+        parts = s.split(":")
+        t_str = f"{int(parts[0]):02d}:{int(parts[1]):02d}:{int(parts[2]) if len(parts) > 2 else 0:02d}"
+        return f"{fallback_date} {t_str}"
+    return s
 
 
 def _fmt_date(v):
@@ -305,19 +353,23 @@ def assemble(visits: list[dict], stages: list[dict], diags: list[dict], hospcode
         hcode = str(row.get("hospcode") or hospcode).strip()
         vn_stages = stages_by_vn.get(vn, [])
         opd_ts = [s for s in vn_stages if s.get("stage_code") != "SERVICE"]
-        er_fin = _fmt_dt(row.get("er_leave_datetime") or row.get("disc_date_er"))
+        date_serv = _fmt_date(row.get("date_serv"))
+        er_fin = _fmt_dt(row.get("er_leave_datetime") or row.get("disc_date_er"), date_serv)
         opd_clinic_type = "E" if er_fin else "G"
 
-        time_finished = _fmt_dt(row.get("time_finished"))
+        time_finished = _fmt_dt(row.get("time_finished"), date_serv)
         if not time_finished:
-            svc = [s for s in vn_stages if s.get("stage_code") == "SERVICE"]
+            svc = [
+                s
+                for s in vn_stages
+                if s.get("stage_code") == "SERVICE" and s.get("time_end")
+            ]
             if svc:
                 svc.sort(key=lambda s: s["time_check"], reverse=True)
                 time_finished = svc[0].get("time_end")
         if not time_finished:
             time_finished = er_fin
 
-        date_serv = _fmt_date(row.get("date_serv"))
         time_serv = str(row.get("time_serv") or "00:00:00").strip()
         if len(time_serv) == 5:
             time_serv += ":00"
@@ -357,11 +409,17 @@ def read(cfg, hospcode: str, visit_date: date, sqls: dict[str, str]):
         c.execute("SET SESSION max_statement_time=90")
         c.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         c.execute(v_stmt, args)
-        visits = c.fetchall()
+        visits = c.fetchmany(50001)
+        if len(visits) > 50000:
+            raise ValueError("จำนวน Visit เกิน 50,000 แถว ตรวจสอบเงื่อนไข SQL")
         c.execute(s_stmt, args)
-        stages = c.fetchall()
+        stages = c.fetchmany(250001)
+        if len(stages) > 250000:
+            raise ValueError("จำนวน Timestamp เกิน 250,000 แถว ตรวจสอบเงื่อนไข SQL")
         c.execute(d_stmt, args)
-        diags = c.fetchall()
+        diags = c.fetchmany(250001)
+        if len(diags) > 250000:
+            raise ValueError("จำนวน Diagnosis เกิน 250,000 แถว ตรวจสอบเงื่อนไข SQL")
     rows = assemble(visits, stages, diags, hospcode)
     summary = {
         "visits": len(rows),
@@ -406,6 +464,10 @@ def _is_rejected_body(body) -> tuple[bool, str]:
     return False, ""
 
 
+def _clip(text: str, limit: int = 240) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
 def transmit(
     base_url: str,
     api_key: str,
@@ -416,7 +478,7 @@ def transmit(
 ) -> tuple[str, dict]:
     base = validate_url(base_url)
     if not rows:
-        return "ok", {"rows": 0, "chunks": 0, "http_status": 200, "reason": "ไม่มีข้อมูล Visit ในวันที่เลือก"}
+        return "ok", {"rows": 0, "chunks": 0, "http_status": None, "reason": "ไม่มีข้อมูล Visit ในวันที่เลือก"}
     chunk_size = 200
     total_chunks = (len(rows) + chunk_size - 1) // chunk_size
     now_str = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -432,8 +494,9 @@ def transmit(
         "subVersion": "waitingtime",
         "hisProvider": "HOSxPv4",
     }
+    chunks_ok = 0
     try:
-        with httpx.Client(timeout=45) as client:
+        with httpx.Client(timeout=45, follow_redirects=False) as client:
             auth_res = client.post(
                 f"{base}/login/api-key",
                 json=login_payload,
@@ -445,7 +508,7 @@ def transmit(
             if auth_res.status_code in (400, 401, 403, 422):
                 msg = ""
                 try:
-                    msg = str(auth_res.json().get("message") or "")
+                    msg = _clip(auth_res.json().get("message") or "")
                 except Exception:
                     pass
                 return "rejected", {
@@ -455,13 +518,13 @@ def transmit(
                     "http_status": auth_res.status_code,
                     "reason": msg or "API Key / Secret Key ไม่ผ่านการยืนยันตัวตน",
                 }
-            if auth_res.status_code >= 500:
+            if not (200 <= auth_res.status_code < 300):
                 return "failed", {
                     "rows": len(rows),
                     "chunks": 0,
                     "chunks_total": total_chunks,
                     "http_status": auth_res.status_code,
-                    "reason": f"เซิร์ฟเวอร์ login ตอบกลับ {auth_res.status_code}",
+                    "reason": f"เซิร์ฟเวอร์ login ตอบกลับ HTTP {auth_res.status_code}",
                 }
             token = ""
             try:
@@ -477,7 +540,6 @@ def transmit(
                     "reason": "ไม่ได้รับ JWT Token จากปลายทาง",
                 }
 
-            chunks_ok = 0
             last_status = 200
             for i in range(0, len(rows), chunk_size):
                 chunk = rows[i : i + chunk_size]
@@ -502,7 +564,7 @@ def transmit(
                     body = None
                 if res.status_code in (400, 401, 403, 422):
                     reason = (
-                        str(body.get("message") or body.get("error") or "")
+                        _clip(body.get("message") or body.get("error") or "")
                         if isinstance(body, dict)
                         else ""
                     )
@@ -513,13 +575,13 @@ def transmit(
                         "http_status": res.status_code,
                         "reason": reason or f"ปลายทางปฏิเสธข้อมูล (HTTP {res.status_code})",
                     }
-                if res.status_code >= 500:
+                if not (200 <= res.status_code < 300):
                     return "failed", {
                         "rows": len(rows),
                         "chunks": chunks_ok,
                         "chunks_total": total_chunks,
                         "http_status": res.status_code,
-                        "reason": f"เซิร์ฟเวอร์ปลายทางผิดพลาด (HTTP {res.status_code})",
+                        "reason": f"ปลายทางตอบกลับ HTTP {res.status_code}",
                     }
                 rejected, rej_msg = _is_rejected_body(body)
                 if rejected:
@@ -528,7 +590,7 @@ def transmit(
                         "chunks": chunks_ok,
                         "chunks_total": total_chunks,
                         "http_status": res.status_code,
-                        "reason": rej_msg,
+                        "reason": _clip(rej_msg),
                     }
                 chunks_ok += 1
             return "ok", {
@@ -540,7 +602,7 @@ def transmit(
     except httpx.HTTPError as exc:
         return "failed", {
             "rows": len(rows),
-            "chunks": 0,
+            "chunks": chunks_ok,
             "chunks_total": total_chunks,
             "reason": f"เชื่อมต่อปลายทางไม่ได้ ({type(exc).__name__})",
         }

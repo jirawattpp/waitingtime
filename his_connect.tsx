@@ -59,7 +59,10 @@ export default function HisConnect({ api, run, M, iso, live, demo, go }) {
     if (!d?.busy) return;
     const timer = setInterval(() => {
       api("his-connect")
-        .then(setD)
+        .then((x) => {
+          setD(x);
+          setAuto(x.auto);
+        })
         .catch(() => clearInterval(timer));
     }, 3000);
     return () => clearInterval(timer);
@@ -154,7 +157,10 @@ export default function HisConnect({ api, run, M, iso, live, demo, go }) {
                 onClick={() =>
                   run(async () => {
                     const res = await api("his-connect/sql", sqls);
-                    await load();
+                    const fresh = await api("his-connect");
+                    setD(fresh);
+                    setSqls(fresh.sql);
+                    setAuto(fresh.auto);
                     setPreview(null);
                     M(res);
                   })
