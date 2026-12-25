@@ -1,4 +1,5 @@
 import accident
+import his_connect
 from fastapi import BackgroundTasks
 from pathlib import Path
 import reports
@@ -11,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -445,6 +447,11 @@ async def lifespan(app):
             .where(logs.c.kind == "accident", logs.c.status == "pending")
             .values(status="unknown")
         )
+        c.execute(
+            logs.update()
+            .where(logs.c.kind == "his_connect", logs.c.status == "pending")
+            .values(status="failed")
+        )
     repair_receipts()
     saved = get(settings, "config", {})
     if "test" in saved or saved.get("auto"):
@@ -484,6 +491,9 @@ async def lifespan(app):
         )
         scheduler.add_job(
             accident_tick, "interval", seconds=30, max_instances=1, coalesce=True
+        )
+        scheduler.add_job(
+            his_connect_tick, "interval", seconds=30, max_instances=1, coalesce=True
         )
         scheduler.start()
     yield
@@ -578,6 +588,298 @@ def campaign_status():
         has_token=bool(x.get("secret")),
         busy=road_lock.locked(),
     )
+
+
+hc_lock = threading.Lock()
+hc_checks = {}
+hc_key = "his_connect"
+hc_sql_key = "his_connect_sql"
+
+
+@contextmanager
+def hc_exclusive():
+    if not hc_lock.acquire(False):
+        raise HTTPException(409, "กำลังส่งข้อมูล HIS-Connect")
+    try:
+        yield
+    finally:
+        hc_lock.release()
+
+
+def hc_config():
+    saved = get(settings, hc_key, {})
+    return dict(
+        url=saved.get("url") or his_connect.DEFAULT_URL,
+        at=saved.get("at") or "03:00",
+        auto=bool(saved.get("auto")),
+        api_secret=saved.get("api_secret"),
+        secret_secret=saved.get("secret_secret"),
+        last_auto_day=saved.get("last_auto_day"),
+    )
+
+
+def hc_sqls():
+    saved = get(settings, hc_sql_key, {})
+    return {
+        k: saved.get(k) or his_connect.DEFAULT_SQLS[k]
+        for k in ("visits", "stages", "diag")
+    }
+
+
+def hc_logs():
+    return history(logs.c.kind == "his_connect", limit=10)
+
+
+def hc_prune_logs():
+    with db.begin() as c:
+        keep = list(
+            c.scalars(
+                select(logs.c.id)
+                .where(logs.c.kind == "his_connect")
+                .order_by(logs.c.id.desc())
+                .limit(10)
+            )
+        )
+        if keep:
+            c.execute(
+                logs.delete().where(
+                    logs.c.kind == "his_connect", logs.c.id.notin_(keep)
+                )
+            )
+
+
+def hc_status():
+    plan = hc_config()
+    return dict(
+        url=plan["url"],
+        at=plan["at"],
+        auto=plan["auto"],
+        has_api_key=bool(plan["api_secret"]),
+        has_secret_key=bool(plan["secret_secret"]),
+        hospcode=config().code,
+        hospital=config().hospital,
+        sql=hc_sqls(),
+        default_sql=his_connect.DEFAULT_SQLS,
+        logs=hc_logs(),
+        busy=hc_lock.locked(),
+        live=sending_enabled(),
+        demo=DEMO,
+    )
+
+
+def hc_fetch(day: date, sqls=None):
+    if DEMO:
+        raise HTTPException(409, "ต้องเชื่อมต่อฐาน XE4 ก่อนดึงข้อมูล HIS-Connect")
+    if day > today():
+        raise HTTPException(422, "เลือกวันที่ไม่เกินวันนี้")
+    code = config().code
+    if code in ("", "00000"):
+        raise HTTPException(409, "กรุณาตั้งค่ารหัสโรงพยาบาลในตั้งค่าระบบก่อน")
+    try:
+        return his_connect.read(connection(), code, day, sqls or hc_sqls())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except Exception:
+        raise HTTPException(
+            422, "อ่านข้อมูลจาก XE4 ไม่สำเร็จ ตรวจการเชื่อมต่อและ SQL"
+        ) from None
+
+
+def hc_run(plan, day: date, method: str, digest=None):
+    meta_info = dict(method=method, visit_date=str(day), url=plan["url"])
+    idx = log("his_connect", "pending", day, **meta_info)
+    state = "failed"
+    try:
+        code = config().code
+        if (
+            not sending_enabled()
+            or not plan.get("api_secret")
+            or not plan.get("secret_secret")
+            or code in ("", "00000")
+        ):
+            meta_info["reason"] = "ตรวจสิทธิ์ส่งจริง รหัสโรงพยาบาล API Key และ Secret Key"
+            return
+        api_key = cipher().decrypt(plan["api_secret"].encode()).decode()
+        secret_key = cipher().decrypt(plan["secret_secret"].encode()).decode()
+        rows, summary, current = hc_fetch(day)
+        meta_info.update(summary)
+        if digest is not None and digest != current:
+            meta_info["reason"] = "ข้อมูลเปลี่ยน กรุณาดึงตรวจสอบใหม่ก่อนส่ง"
+            return
+        state, result = his_connect.transmit(
+            plan["url"], api_key, secret_key, code, rows, APP_VERSION
+        )
+        meta_info.update(result)
+        if state == "rejected" and result.get("http_status") in (401, 403):
+            plan = dict(hc_config(), auto=False)
+            put(settings, hc_key, plan)
+    except HTTPException as exc:
+        meta_info["reason"] = exc.detail
+    except Exception as exc:
+        meta_info["reason"] = f"เกิดข้อผิดพลาด ({type(exc).__name__})"
+    finally:
+        with db.begin() as c:
+            c.execute(
+                logs.update()
+                .where(logs.c.id == idx)
+                .values(status=state, data=meta_info)
+            )
+        hc_prune_logs()
+
+
+def hc_manual(plan, day: date, digest: str):
+    try:
+        hc_run(plan, day, "manual", digest)
+    finally:
+        hc_lock.release()
+
+
+def his_connect_tick():
+    if not sending_enabled() or hc_lock.locked():
+        return
+    if not hc_lock.acquire(False):
+        return
+    try:
+        plan = hc_config()
+        if not plan["auto"]:
+            return
+        t = now()
+        today_str = str(t.date())
+        if t.strftime("%H:%M") < plan["at"] or plan.get("last_auto_day") == today_str:
+            return
+        updated = dict(plan, last_auto_day=today_str)
+        put(settings, hc_key, updated)
+        hc_run(updated, t.date() - timedelta(days=1), "auto")
+    finally:
+        hc_lock.release()
+
+
+@app.get("/api/his-connect", dependencies=auth)
+def his_connect_info():
+    return hc_status()
+
+
+@app.post("/api/his-connect/settings", dependencies=auth)
+def his_connect_settings(body: dict):
+    with hc_exclusive():
+        plan = hc_config()
+        if body.get("clear"):
+            cleared = dict(
+                plan,
+                auto=False,
+                api_secret=None,
+                secret_secret=None,
+                last_auto_day=None,
+            )
+            put(settings, hc_key, cleared)
+            hc_checks.clear()
+            log("his_connect_cfg", "updated", clear=True)
+            return hc_status()
+        try:
+            url = his_connect.validate_url(str(body.get("url") or plan["url"]))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        at = str(body.get("at") or plan["at"]).strip()
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+            raise HTTPException(422, "กรอกเวลาในรูปแบบ HH:MM (00:00–23:59)")
+        api_raw = str(body.get("api_key") or "").strip()
+        sec_raw = str(body.get("secret_key") or "").strip()
+        api_secret = plan["api_secret"]
+        secret_secret = plan["secret_secret"]
+        if api_raw:
+            if not api_raw.isascii() or not api_raw.isprintable() or len(api_raw) > 512:
+                raise HTTPException(422, "รูปแบบ API Key ไม่ถูกต้อง")
+            api_secret = cipher().encrypt(api_raw.encode()).decode()
+        if sec_raw:
+            if not sec_raw.isascii() or not sec_raw.isprintable() or len(sec_raw) > 512:
+                raise HTTPException(422, "รูปแบบ Secret Key ไม่ถูกต้อง")
+            secret_secret = cipher().encrypt(sec_raw.encode()).decode()
+        auto = bool(body.get("auto"))
+        if auto:
+            code = config().code
+            if (
+                not sending_enabled()
+                or not api_secret
+                or not secret_secret
+                or code in ("", "00000")
+            ):
+                raise HTTPException(
+                    409,
+                    "ตรวจสิทธิ์ส่งจริง รหัสโรงพยาบาล และบันทึก API Key / Secret Key ก่อนเปิดส่งอัตโนมัติ",
+                )
+        updated = dict(
+            url=url,
+            at=at,
+            auto=auto,
+            api_secret=api_secret,
+            secret_secret=secret_secret,
+            last_auto_day=plan.get("last_auto_day"),
+        )
+        put(settings, hc_key, updated)
+        hc_checks.clear()
+        log("his_connect_cfg", "updated", url=url, at=at, auto=auto)
+        return hc_status()
+
+
+@app.post("/api/his-connect/sql", dependencies=auth)
+def his_connect_sql(body: dict):
+    with hc_exclusive():
+        cleaned = {}
+        for k in ("visits", "stages", "diag"):
+            val = str(body.get(k) or "").strip()
+            if len(val) > 64000:
+                raise HTTPException(422, f"SQL {k} ยาวเกินกำหนด")
+            try:
+                his_connect.check_sql(val)
+            except ValueError as exc:
+                raise HTTPException(422, f"SQL ({k}): {exc}") from None
+            cleaned[k] = val
+        plan = dict(hc_config(), auto=False)
+        with db.begin() as c:
+            c.execute(settings.delete().where(settings.c.key == hc_sql_key))
+            c.execute(settings.insert().values(key=hc_sql_key, data=cleaned))
+            c.execute(settings.delete().where(settings.c.key == hc_key))
+            c.execute(settings.insert().values(key=hc_key, data=plan))
+        hc_checks.clear()
+        log("his_connect_sql", "updated")
+        return "บันทึก SQL HIS-Connect ทั้ง 3 ชุดแล้ว · พักส่งอัตโนมัติ"
+
+
+@app.post("/api/his-connect/preview", dependencies=auth)
+def his_connect_preview(request: Request, day: date):
+    with hc_exclusive():
+        key = request.cookies["wt"]
+        hc_checks.pop(key, None)
+        rows, summary, digest = hc_fetch(day)
+        token = secrets.token_hex(24)
+        hc_checks[key] = (token, day, digest, time.time() + 900)
+        return dict(**summary, day=str(day), token=token)
+
+
+@app.post("/api/his-connect/send", dependencies=auth)
+def his_connect_send(request: Request, body: dict, tasks: BackgroundTasks):
+    if not hc_lock.acquire(False):
+        raise HTTPException(409, "กำลังส่งข้อมูล HIS-Connect")
+    try:
+        plan = hc_config()
+        code = config().code
+        if (
+            not sending_enabled()
+            or not plan.get("api_secret")
+            or not plan.get("secret_secret")
+            or code in ("", "00000")
+        ):
+            raise HTTPException(
+                409, "บันทึก API Key / Secret Key และตรวจสิทธิ์ส่งจริงก่อน"
+            )
+        checked = hc_checks.pop(request.cookies["wt"], None)
+        if not checked or checked[0] != body.get("token") or checked[3] < time.time():
+            raise HTTPException(409, "กรุณาดึงข้อมูลตรวจสอบใหม่ก่อนส่ง")
+        tasks.add_task(hc_manual, plan, checked[1], checked[2])
+        return {"started": True}
+    except Exception:
+        hc_lock.release()
+        raise
 
 
 @app.get("/api/accident", dependencies=auth)
@@ -1839,11 +2141,19 @@ def database(body: dict, save: bool = False):
             s.auto = False
             entry = cfg.model_dump(exclude={"password"})
             reset_plan = dict(campaign(), auto=False, next=None, secret=None)
+            reset_hc = dict(
+                hc_config(),
+                auto=False,
+                api_secret=None,
+                secret_secret=None,
+                last_auto_day=None,
+            )
             entry["secret"] = cipher().encrypt(cfg.password.encode()).decode()
             with db.begin() as c:
                 for key, val in [
                     ("xe4", entry),
                     (road_key, reset_plan),
+                    (hc_key, reset_hc),
                     ("instrument_schedules", {}),
                     ("config", s.model_dump()),
                     ("clock", {}),
@@ -1999,6 +2309,17 @@ def save(s: Settings):
         if (s.code, s.hospital) != (existing.code, existing.hospital):
             put(
                 settings, road_key, dict(campaign(), auto=False, next=None, secret=None)
+            )
+            put(
+                settings,
+                hc_key,
+                dict(
+                    hc_config(),
+                    auto=False,
+                    api_secret=None,
+                    secret_secret=None,
+                    last_auto_day=None,
+                ),
             )
         log("settings", "updated", before=config().model_dump(), after=s.model_dump())
         put(settings, "config", s.model_dump())

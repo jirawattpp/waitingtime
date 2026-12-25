@@ -597,3 +597,47 @@ pre {
     gap: 10px;
   }
 }
+
+.hcSqlBox {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  background: #f5fafb;
+  border: 1px solid #d4e4e6;
+  border-radius: 10px;
+}
+.hcBadge {
+  display: inline-block;
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.hcOk {
+  background: #e3f7ee;
+  color: #0a6b44;
+  border-color: #79d2a9;
+}
+.hcRejected {
+  background: #fde8e8;
+  color: #b42318;
+  border-color: #f3a6a6;
+}
+.hcFailed {
+  background: #fff3d6;
+  color: #9a5b00;
+  border-color: #ecc878;
+}
+.hcPending {
+  background: #e8f1f8;
+  color: #1c547d;
+  border-color: #a6c8e0;
+}
+.hcLogTable td,
+.hcLogTable th {
+  text-align: left;
+}
+.hcDetail {
+  white-space: normal;
+  min-width: 180px;
+}

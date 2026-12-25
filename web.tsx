@@ -1,4 +1,5 @@
 import Accident from "./accident";
+import HisConnect from "./his_connect";
 import { Heatmap } from "./heatmap";
 import { version as appVersion } from "./version.json";
 import React, { useEffect, useRef, useState } from "react";
@@ -1435,15 +1436,9 @@ function Admin() {
                     {...{ api, run, M, iso, live: d.live, demo: d.demo }}
                   />
                 ) : path === "/admin/his-connect" ? (
-                  <article>
-                    <h2>ส่ง HIS-Connect</h2>
-                    <p>
-                      เตรียมพื้นที่สำหรับเชื่อมต่อ HIS-Connect
-                      (/service-time/save-service-time) ตั้งค่า SQL, URL, API
-                      Key, Secret Key, ตารางส่งรายวัน และประวัติการส่ง 10
-                      ครั้งล่าสุดในเฟสถัดไป
-                    </p>
-                  </article>
+                  <HisConnect
+                    {...{ api, run, M, iso, live: d.live, demo: d.demo, go }}
+                  />
                 ) : path === "/admin/sql" ? (
                   <>
                     <SqlEditor run={run} M={M} demo={d.demo} />

@@ -1156,3 +1156,234 @@ def test_heatmap_logic_and_api(client):
     assert len(body["active"]) == 7 and len(body["active"][0]) == 24
     assert body["summary"]["arrivals"]["max"] > 0
     assert client.get("/api/heatmap?days=7&group=invalid").status_code == 422
+
+
+def test_his_connect_protocol():
+    import gzip, json
+    import his_connect as hc
+
+    # SQL validation
+    for bad in (
+        "DELETE FROM ovst WHERE vstdate = :visit_date",
+        "SELECT * FROM ovst WHERE vstdate = :visit_date; SELECT 1",
+        "SELECT * FROM ovst",
+    ):
+        with pytest.raises(ValueError):
+            hc.check_sql(bad)
+    assert ":visit_date" in hc.VISITS_SQL
+    assert ":visit_date" in hc.STAGES_SQL
+    assert ":visit_date" in hc.DIAG_SQL
+
+    # Payload assembly matching superpck/his-connect service-time.ts
+    visits = [
+        {
+            "HOSPCODE": "11256",
+            "vn": "6901010002",
+            "DATE_SERV": "2026-12-24",
+            "TIME_SERV": "09:15:00",
+            "TYPEIN": "1",
+            "triage_level": None,
+            "clinic_code": "01",
+            "clinic_local_code": "062",
+            "clinic_local_name": "OPD",
+            "clinic_name": "ตรวจโรคทั่วไป",
+            "type_out": "1",
+            "result_code_local": "00",
+            "er_leave_datetime": None,
+            "disc_date_er": None,
+        },
+        {
+            "HOSPCODE": "11256",
+            "vn": "6901010001",
+            "DATE_SERV": "2026-12-24",
+            "TIME_SERV": "08:00:00",
+            "TYPEIN": "1",
+            "triage_level": 2,
+            "clinic_code": "12",
+            "clinic_local_code": "011",
+            "clinic_local_name": "ER",
+            "clinic_name": "ฉุกเฉิน",
+            "type_out": "1",
+            "result_code_local": "00",
+            "er_leave_datetime": "2026-12-24 08:45:00",
+            "disc_date_er": None,
+        },
+    ]
+    stages = [
+        {"vn": "6901010002", "stage_code": "SCR", "time_start": "2026-12-24 09:20:00", "time_end": None},
+        {"vn": "6901010002", "stage_code": "SERVICE", "time_start": "2026-12-24 09:15:00", "time_end": "2026-12-24 10:10:00"},
+    ]
+    diags = [
+        {"vn": "6901010002", "DIAGCODE": "J00", "DIAGTYPE": "1"},
+    ]
+    rows = hc.assemble(visits, stages, diags, "11256")
+    assert [r["vn"] for r in rows] == ["6901010001", "6901010002"]
+    assert rows[0]["clinic_type"] == "E" and rows[0]["time_finished"] == "2026-12-24 08:45:00"
+    assert rows[1]["visit_id"] == "11256-6901010002"
+    assert rows[1]["time_finished"] == "2026-12-24 10:10:00"
+    assert len(rows[1]["opd_visit_timestamp"]) == 1
+    assert rows[1]["opd_visit_timestamp"][0]["stage_code"] == "SCR"
+    assert len(rows[1]["diagnosis_opd"]) == 1
+    assert rows[1]["data_source"] == "HIS Connect" and rows[1]["rowBytes"] > 0
+
+    # Transmit: login + gzipped chunked POST -> ok
+    posted = []
+
+    def fake_post(self, url, **kwargs):
+        posted.append((url, kwargs))
+        if url.endswith("/login/api-key"):
+            return httpx.Response(200, json={"token": "jwt.fake.token"})
+        return httpx.Response(200, json={"ok": True, "statusCode": 200})
+
+    with patch.object(httpx.Client, "post", fake_post):
+        state, info = hc.transmit(
+            "https://nrefer.moph.go.th/api/his", "my-key", "my-sec", "11256", rows, "1.1.0"
+        )
+    assert state == "ok" and info["rows"] == 2 and info["chunks"] == 1
+    assert posted[0][0] == "https://nrefer.moph.go.th/api/his/login/api-key"
+    assert posted[1][0] == "https://nrefer.moph.go.th/api/his/service-time/save-service-time"
+    assert posted[1][1]["headers"]["Authorization"] == "Bearer jwt.fake.token"
+    assert posted[1][1]["headers"]["Content-Encoding"] == "gzip"
+    unpacked = json.loads(gzip.decompress(posted[1][1]["content"]).decode("utf-8"))
+    assert len(unpacked["data"]) == 2
+
+    # Auth rejected -> rejected
+    with patch.object(httpx.Client, "post", return_value=httpx.Response(401, json={"message": "Unauthorized"})):
+        state, info = hc.transmit(
+            "https://nrefer.moph.go.th/api/his", "bad", "bad", "11256", rows, "1.1.0"
+        )
+    assert state == "rejected" and info["http_status"] == 401
+
+    # Server payload reject -> rejected
+    with patch.object(
+        httpx.Client,
+        "post",
+        side_effect=[
+            httpx.Response(200, json={"token": "jwt.fake.token"}),
+            httpx.Response(422, json={"message": "invalid schema"}),
+        ],
+    ):
+        state, info = hc.transmit(
+            "https://nrefer.moph.go.th/api/his", "k", "s", "11256", rows, "1.1.0"
+        )
+    assert state == "rejected" and info["http_status"] == 422
+
+
+def test_his_connect_admin_and_logs(client, monkeypatch):
+    url = "/api/his-connect"
+    client.cookies.clear()
+    assert client.get(url).status_code == 401
+    assert client.post(
+        "/api/login", headers=headers, json={"password": m.password}
+    ).is_success
+
+    init = client.get(url).json()
+    assert init["hospcode"] == m.config().code
+    assert not init["has_api_key"] and not init["has_secret_key"]
+    assert ":visit_date" in init["sql"]["visits"]
+
+    # Save encrypted keys & schedule
+    r = client.post(
+        url + "/settings",
+        headers=headers,
+        json={
+            "url": "https://nrefer.moph.go.th/api/his",
+            "api_key": "secret-api-key-val",
+            "secret_key": "secret-sec-key-val",
+            "at": "03:30",
+            "auto": False,
+        },
+    )
+    assert r.is_success
+    state = r.json()
+    assert state["has_api_key"] and state["has_secret_key"] and state["at"] == "03:30"
+    raw_dump = client.get(url).text + str(m.get(m.settings, "his_connect"))
+    assert "secret-api-key-val" not in raw_dump
+    assert "secret-sec-key-val" not in raw_dump
+
+    # Save custom SQL & reject bad SQL
+    assert (
+        client.post(
+            url + "/sql",
+            headers=headers,
+            json={
+                "visits": "DELETE FROM ovst",
+                "stages": init["sql"]["stages"],
+                "diag": init["sql"]["diag"],
+            },
+        ).status_code
+        == 422
+    )
+    assert client.post(
+        url + "/sql",
+        headers=headers,
+        json={
+            "visits": init["sql"]["visits"],
+            "stages": init["sql"]["stages"],
+            "diag": init["sql"]["diag"],
+        },
+    ).is_success
+
+    # Simulate 12 sends (alternating ok & rejected) -> strictly 10 latest logs kept
+    monkeypatch.setattr(m, "sending_enabled", lambda: True)
+    prior_cfg = m.config().model_dump()
+    m.put(m.settings, "config", dict(prior_cfg, code="11256"))
+    try:
+        sample_rows = [
+            {
+                "visit_id": "11256-1",
+                "hospcode": "11256",
+                "vn": "1",
+                "visit_date": str(day),
+                "opd_visit_timestamp": [],
+                "diagnosis_opd": [],
+            }
+        ]
+        monkeypatch.setattr(
+            m,
+            "hc_fetch",
+            lambda d, sqls=None: (sample_rows, {"visits": 1, "stages": 0, "diags": 0}, "sig1"),
+        )
+        for i in range(12):
+            outcome = ("ok", {"rows": 1, "chunks": 1, "http_status": 200}) if i % 2 == 0 else (
+                "rejected",
+                {"rows": 1, "chunks": 1, "http_status": 422, "reason": "bad field"},
+            )
+            with patch.object(m.his_connect, "transmit", return_value=outcome):
+                tok = client.post(
+                    f"{url}/preview?day={day}", headers=headers, json={}
+                ).json()["token"]
+                assert client.post(
+                    url + "/send", headers=headers, json={"token": tok}
+                ).is_success
+        logs_now = client.get(url).json()["logs"]
+        assert len(logs_now) == 10
+        assert {x["status"] for x in logs_now} == {"ok", "rejected"}
+
+        # Daily auto-send scheduler runs once per day for yesterday
+        assert client.post(
+            url + "/settings",
+            headers=headers,
+            json={
+                "url": "https://nrefer.moph.go.th/api/his",
+                "api_key": "",
+                "secret_key": "",
+                "at": "03:00",
+                "auto": True,
+            },
+        ).is_success
+        t = m.now().replace(hour=3, minute=15)
+        with (
+            patch.object(m, "now", return_value=t),
+            patch.object(
+                m.his_connect,
+                "transmit",
+                return_value=("ok", {"rows": 1, "chunks": 1, "http_status": 200}),
+            ) as tx,
+        ):
+            m.his_connect_tick()
+            m.his_connect_tick()
+            assert tx.call_count == 1
+    finally:
+        m.put(m.settings, "config", prior_cfg)
+        client.post(url + "/settings", headers=headers, json={"clear": True})

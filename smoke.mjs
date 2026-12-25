@@ -139,6 +139,20 @@ try {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
+  // Test public Heat Map page on desktop and mobile
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.getByRole("link", { name: "Heat Map", exact: true }).click();
+  await page.getByText("Heat Map จำนวนผู้รับบริการรายชั่วโมง").waitFor();
+  await page.locator(".heatmapCanvas canvas").first().waitFor();
+  await page.getByRole("button", { name: "คนอยู่ในระบบ ณ ชั่วโมงนั้น", exact: true }).click();
+  await page.getByRole("button", { name: "7 วัน", exact: true }).click();
+  await page.getByRole("button", { name: "ฉุกเฉิน", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   await page.getByText("ผู้ดูแลระบบ", { exact: true }).click();
   assert.equal(await page.locator("[type=password]").inputValue(), "");
   await page.locator("[type=password]").fill(pwd);
@@ -156,7 +170,24 @@ try {
   await page.getByPlaceholder("กรอก Token").waitFor();
   await checkSideStable();
   await page.getByRole("link", { name: "ส่ง HIS-Connect", exact: true }).click();
-  await page.getByText(/เตรียมพื้นที่สำหรับเชื่อมต่อ HIS-Connect/).waitFor();
+  await page.getByText("ส่ง HIS-Connect · เวลารอคอยราย Visit (แบบ A)").waitFor();
+  await page.getByLabel("API Key", { exact: true }).fill("fake-hc-key");
+  await page.getByLabel("Secret Key", { exact: true }).fill("fake-hc-sec");
+  await page.getByLabel("เวลาส่ง HIS-Connect", { exact: true }).fill("04:00");
+  await page.getByRole("button", { name: "บันทึกการตั้งค่า", exact: true }).click();
+  await page.getByText("บันทึกการตั้งค่า HIS-Connect แล้ว").waitFor();
+  assert.equal(await page.getByLabel("API Key", { exact: true }).getAttribute("placeholder"), "****");
+  assert.equal(await page.getByLabel("Secret Key", { exact: true }).getAttribute("placeholder"), "****");
+  await page.getByRole("button", { name: "SQL", exact: true }).click();
+  assert((await page.getByLabel("SQL HIS-Connect", { exact: true }).inputValue()).includes(":visit_date"));
+  await page.getByRole("button", { name: "2. Timestamps", exact: true }).click();
+  assert((await page.getByLabel("SQL HIS-Connect", { exact: true }).inputValue()).includes("opdscreen_bp"));
+  await page.getByRole("button", { name: "3. Diagnosis", exact: true }).click();
+  assert((await page.getByLabel("SQL HIS-Connect", { exact: true }).inputValue()).includes("ovstdiag"));
+  await page.getByRole("button", { name: "บันทึก SQL ทั้ง 3 ชุด", exact: true }).click();
+  await page.getByText(/บันทึก SQL HIS-Connect ทั้ง 3 ชุดแล้ว/).waitFor();
+  assert(await page.getByRole("button", { name: "ส่งเข้า HIS-Connect", exact: true }).isDisabled());
+  await page.getByText("ประวัติการส่ง 10 ครั้งล่าสุด").waitFor();
   await checkSideStable();
   const settingsBtn = page.getByRole("button", { name: /ตั้งค่าระบบ/ });
   assert.equal(await settingsBtn.getAttribute("aria-expanded"), "false");
