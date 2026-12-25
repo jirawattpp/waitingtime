@@ -140,11 +140,38 @@ try {
     ),
   );
   await page.getByText("ผู้ดูแลระบบ", { exact: true }).click();
+  assert.equal(await page.locator("[type=password]").inputValue(), "");
   await page.locator("[type=password]").fill(pwd);
   await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
-  await page.getByText("สถานะการทำงาน").waitFor();
+  await page.getByText("ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.").waitFor();
+  assert.equal(new URL(page.url()).pathname, "/admin/instrument");
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.getByText("จับคู่แผนก", { exact: true }).click();
+  const side = page.locator(".adminSide");
+  const sideX = (await side.boundingBox()).x;
+  const checkSideStable = async () => {
+    const x = (await side.boundingBox()).x;
+    assert(Math.abs(x - sideX) < 1, `sidebar shifted from ${sideX} to ${x}`);
+  };
+  await page.getByRole("link", { name: "7 วันอันตราย", exact: true }).click();
+  await page.getByPlaceholder("กรอก Token").waitFor();
+  await checkSideStable();
+  await page.getByRole("link", { name: "ส่ง HIS-Connect", exact: true }).click();
+  await page.getByText(/เตรียมพื้นที่สำหรับเชื่อมต่อ HIS-Connect/).waitFor();
+  await checkSideStable();
+  const settingsBtn = page.getByRole("button", { name: /ตั้งค่าระบบ/ });
+  assert.equal(await settingsBtn.getAttribute("aria-expanded"), "false");
+  await settingsBtn.click();
+  assert.equal(await settingsBtn.getAttribute("aria-expanded"), "true");
+  await page.getByRole("link", { name: "แก้ไข SQL", exact: true }).click();
+  await page.getByText("ประมวลผลย้อนหลังและสถานะซิงค์ (Dashboard)").waitFor();
+  await checkSideStable();
+  await page.getByRole("link", { name: "ฐานข้อมูล HOSxP", exact: true }).click();
+  await page.getByText("ทดสอบการเชื่อมต่อ", { exact: true }).waitFor();
+  await checkSideStable();
+  await page.getByRole("link", { name: "ข้อมูลทั่วไปและแผนก", exact: true }).click();
+  await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").waitFor();
+  await checkSideStable();
+  await page.getByRole("link", { name: "จับคู่แผนก", exact: true }).click();
   await page.getByPlaceholder("ชื่อกล่องใหม่").fill("ห้องทดสอบ");
   await page.getByText("เพิ่มกล่อง", { exact: true }).click();
   await page.getByText("ลากเส้น", { exact: true }).click();
@@ -174,22 +201,40 @@ try {
     .waitFor();
   assert(await other.locator('g[aria-label="ห้องทดสอบ"]').isVisible());
   await other.close();
+  // Retired routes redirect to /admin/instrument; deep settings route auto-expands settings group
+  await page.goto(addr + "/admin/submissions");
+  await page.getByText("ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.").waitFor();
+  assert.equal(new URL(page.url()).pathname, "/admin/instrument");
+  await page.goto(addr + "/admin/database");
+  await page.getByText("ทดสอบการเชื่อมต่อ", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: /ตั้งค่าระบบ/ }).getAttribute("aria-expanded"),
+    "true",
+  );
+  // Mobile drawer checks
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(addr + "/admin");
-  await page.getByText("ส่งข้อมูล สสจ.", {exact:true}).click();
-  await page.getByText("＋ เพิ่มรายงาน").click();
-  await page.getByLabel("ชื่อรายงาน").fill("ตัวอย่าง");
-  await page.getByLabel("URL ส่งข้อมูล").fill("https://datacenter.plkhealth.go.th/sample/api/data");
-  await page.getByLabel("SQL รายงาน").fill("SELECT count(*) as total FROM ovst");
-  await page.getByText("บันทึกรายงาน",{exact:true}).click();
-  await page.getByText(/บันทึกแล้ว · ส่งอัตโนมัติ/).waitFor();
-  await page.getByText("7 วันอันตราย", {exact:true}).click();
+  await page.getByText("ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.").waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  const openDrawer = async () => {
+    await page.locator(".adminDrawerToggle").click();
+  };
+  await openDrawer();
+  await page.getByRole("link", { name: "7 วันอันตราย", exact: true }).click();
   await page.getByPlaceholder("กรอก Token").fill("fake-ui-only");
-  await page.getByText("บันทึกการตั้งค่า",{exact:true}).click();
-  await page.getByPlaceholder("****",{exact:true}).waitFor();
-  await page.getByText("SQL",{exact:true}).click();
+  await page.getByText("บันทึกการตั้งค่า", { exact: true }).click();
+  await page.getByPlaceholder("****", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "SQL", exact: true }).click();
   await page.getByLabel("SQL อุบัติเหตุ").waitFor();
-  await page.getByText("ส่งอุปกรณ์ สสจ.", { exact: true }).click();
+  await openDrawer();
+  await page.getByRole("link", { name: "ส่งอุปกรณ์ สสจ.", exact: true }).click();
+  await page.getByRole("button", { name: "SQL", exact: true }).click();
+  assert((await page.getByLabel("SQL อุปกรณ์").inputValue()).includes("nhso_adp_code"));
+  await page.getByRole("button", { name: "ปิด SQL", exact: true }).click();
   await page.getByLabel("ปีงบอุปกรณ์").selectOption("2569");
   await page.getByText(/ตั้งเวลาส่งอุปกรณ์ · ปีงบ 2569/).waitFor();
   await page.getByLabel("ความถี่ส่งอุปกรณ์").selectOption("monthly");
@@ -202,32 +247,36 @@ try {
     .filter({ hasText: "n.nhso_adp_code" })
     .waitFor();
   assert(await page.getByText("ส่งอุปกรณ์เข้า สสจ.", { exact: true }).isDisabled());
-  await page.getByText("แก้ไข SQL", { exact: true }).click();
+  await openDrawer();
+  const mobileSettingsBtn = page.getByRole("button", { name: /ตั้งค่าระบบ/ });
+  if ((await mobileSettingsBtn.getAttribute("aria-expanded")) !== "true") {
+    await mobileSettingsBtn.click();
+  }
+  await page.getByRole("link", { name: "แก้ไข SQL", exact: true }).click();
   await page.getByText("SQL สำหรับ HOSxP XE4").waitFor();
   const sql = page.getByLabel("SQL", { exact: true });
   assert((await sql.inputValue()).includes("opdscreen_bp"));
   await sql.fill("changed");
   await page.getByText("ยกเลิกการแก้ไข").click();
   assert((await sql.inputValue()).includes("opdscreen_bp"));
-  await page.getByText("ส่งข้อมูลเวลารอคอย", { exact: true }).click();
-  await page.getByText("บันทึกเวลาส่งข้อมูลเวลารอคอย").click();
-  await page.getByText("บันทึกตารางส่งเวลารอคอยแล้ว").waitFor();
-  await page.getByText("ดึงข้อมูลและตรวจสอบ").click();
-  await page.getByText(/ผลตรวจสอบมีอายุ/).waitFor();
-  assert(await page.getByRole("button", { name: "ยืนยันส่ง สสจ." }).isDisabled());
-  await page.getByRole("button", { name: /ส่งด้วยมือ/ }).click();
-  await page.getByRole("button", { name: /ส่งอัตโนมัติ/ }).click();
-  await page.getByText("ฐานข้อมูล HOSxP", { exact: true }).click();
+  await openDrawer();
+  await page.getByRole("link", { name: "ฐานข้อมูล HOSxP", exact: true }).click();
   await page.getByText("ทดสอบการเชื่อมต่อ", { exact: true }).waitFor();
   for (const k of ["host", "password"]) {
     const input = page.locator('input[name="' + k + '"]');
     assert.equal(await input.getAttribute("placeholder"), "****");
     assert.equal(await input.inputValue(), "");
   }
-  await page.getByText("ตั้งค่าระบบ", { exact: true }).click();
+  await openDrawer();
+  await page.getByRole("link", { name: "ข้อมูลทั่วไปและแผนก", exact: true }).click();
   await page.getByLabel("เวลารวมตั้งแต่ลงทะเบียน").fill("150");
   await page.getByText("บันทึกการตั้งค่า").click();
   await page.getByText("บันทึกแล้ว").waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   const next = randomBytes(20).toString("hex");
   for (const [field, value] of Object.entries({
     current: pwd,
@@ -239,7 +288,7 @@ try {
   await page.getByText(/เปลี่ยนรหัสผ่านแล้ว/).waitFor();
   await page.locator("[type=password]").fill(next);
   await page.getByText("เข้าสู่ระบบ", { exact: true }).click();
-  await page.getByText("สถานะการทำงาน").waitFor();
+  await page.getByText("ส่งข้อมูลอุปกรณ์ผู้สูงอายุและผู้พิการเข้า สสจ.").waitFor();
   await page.goto(addr);
   await page.getByText("เป้าหมายรวม ≤ 150 นาที").waitFor();
   assert.deepEqual(errors, []);
