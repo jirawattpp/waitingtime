@@ -1,7 +1,7 @@
 import Accident from "./accident";
 import HisConnect from "./his_connect";
 import { Heatmap } from "./heatmap";
-import { version as appVersion } from "./version.json";
+import { TopHeader } from "./header";
 import React, { useEffect, useRef, useState } from "react";
 import { Flow } from "./flow";
 import { createRoot } from "react-dom/client";
@@ -11,16 +11,12 @@ import { GridComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 import {
-  Hourglass,
   Users,
   ClipboardList,
   Stethoscope,
   Pill,
-  Maximize,
   Lock,
   RefreshCw,
-  ArrowLeft,
-  LogOut,
   Clock3,
   Menu,
 } from "lucide-react";
@@ -63,57 +59,20 @@ async function api(url, body?: any) {
   return r.json();
 }
 function Header({ hospital = "โรงพยาบาลวังทอง", demo = false }) {
+  const isAdmin = path.startsWith("/admin") && path !== "/admin/flow";
   return (
-    <header>
-      <section>
-        <a className="brand" href="/">
-          <Hourglass size={36} />
-          <div>
-            {hospital}
-            <small>OPD Waiting Time · v{appVersion}</small>
-          </div>
-        </a>
-        {demo && <strong>ข้อมูลจำลอง</strong>}
-        <span className="space" />
-        {path === "/" ? (
-          <>
-            <a href="/flow">ผังผู้ป่วย</a>
-            <a href="/heatmap">Heat Map</a>
-            <button
-              title="เต็มหน้าจอ"
-              onClick={() =>
-                document.fullscreenElement
-                  ? document.exitFullscreen()
-                  : document.documentElement.requestFullscreen()
-              }
-            >
-              <Maximize size={18} />
-            </button>
-            <a href="/admin">
-              <Lock size={16} /> ผู้ดูแลระบบ
-            </a>
-          </>
-        ) : (
-          <>
-            <a href="/">
-              <ArrowLeft size={18} />
-              Dashboard
-            </a>
-            {path.startsWith("/admin") && (
-              <button
-                onClick={async () => {
-                  await api("logout", {});
-                  location.assign("/");
-                }}
-              >
-                <LogOut size={17} />
-                ออกจากระบบ
-              </button>
-            )}
-          </>
-        )}
-      </section>
-    </header>
+    <TopHeader
+      hospital={hospital}
+      demo={demo}
+      onLogout={
+        isAdmin
+          ? async () => {
+              await api("logout", {});
+              location.assign("/");
+            }
+          : undefined
+      }
+    />
   );
 }
 function Login() {

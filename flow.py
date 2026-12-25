@@ -235,160 +235,169 @@ def snapshot(day, s, cfg):
         return capture(c.fetchall(), missing, rooms)
 
 
-def _group_total(snap, group):
-    g = (snap or {}).get("groups", {}).get(group)
-    return int(g["total"]) if g and "total" in g else None
+HEATMAP_MODES = ("spclty", "kskdepartment")
 
 
-def _group_active(snap, group):
-    g = (snap or {}).get("groups", {}).get(group)
-    if not g or "total" not in g:
-        return None
-    total = int(g["total"])
-    if group in ("admit", "refer"):
-        return total
-    nodes = g.get("nodes") or {}
-    exited = sum(
-        sum(int(v) for v in (nodes.get(n) or {}).values())
-        for n in ("home", "admit", "refer")
+def build_dept_heatmap(raw_rows, day_count: int, by: str = "spclty"):
+    if by not in HEATMAP_MODES:
+        raise ValueError("invalid mode")
+    days_n = max(1, int(day_count))
+    buckets = {}
+    for row in raw_rows:
+        hr = row.get("hr")
+        if hr is None:
+            continue
+        hr = int(hr)
+        if not 0 <= hr <= 23:
+            continue
+        cnt = int(row.get("cnt") or 0)
+        if cnt <= 0:
+            continue
+        code = str(row.get("code") or "-").strip() or "-"
+        name = str(row.get("name") or code).strip() or code
+        entry = buckets.get(code)
+        if entry is None:
+            entry = {"code": code, "name": name, "counts": [0] * 24}
+            buckets[code] = entry
+        entry["counts"][hr] += cnt
+
+    departments = []
+    hour_totals = [0] * 24
+    peak_val = 0
+    peak_dept = None
+    peak_hour = None
+    total_visits = 0
+
+    for entry in buckets.values():
+        counts = entry["counts"]
+        total = sum(counts)
+        if total <= 0:
+            continue
+        total_visits += total
+        avg = [round(c / days_n, 1) for c in counts]
+        for h, c in enumerate(counts):
+            hour_totals[h] += c
+            if c > peak_val:
+                peak_val = c
+                peak_dept = entry["name"]
+                peak_hour = h
+        departments.append(
+            dict(
+                code=entry["code"],
+                name=entry["name"],
+                total=total,
+                avg_total=round(total / days_n, 1),
+                counts=counts,
+                avg=avg,
+            )
+        )
+
+    departments.sort(key=lambda d: (d["name"], d["code"]))
+    busiest_hour = (
+        max(range(24), key=lambda h: hour_totals[h]) if total_visits else None
     )
-    return max(0, total - exited)
-
-
-def build_heatmap(rows_by_key, days_list, group="all", live=None, today_day=None):
-    if group not in FILTERS:
-        raise ValueError("invalid group")
-    live_hour = None
-    live_total = None
-    if live and today_day and live.get("day") == str(today_day) and live.get("time"):
-        try:
-            live_hour = int(str(live["time"])[11:13])
-            live_total = _group_total(live, group)
-        except (ValueError, IndexError):
-            live_hour = None
-    day_keys = [str(d) for d in days_list]
-    arrivals = []
-    active = []
-    for d in days_list:
-        ds = str(d)
-        row_arr = []
-        row_act = []
-        for h in range(24):
-            snap = rows_by_key.get(f"{ds}T{h:02}")
-            row_act.append(_group_active(snap, group))
-            t_cur = _group_total(snap, group)
-            val = None
-            if t_cur is not None:
-                if h < 23:
-                    t_next = _group_total(rows_by_key.get(f"{ds}T{h + 1:02}"), group)
-                    if t_next is not None and t_next >= t_cur:
-                        val = t_next - t_cur
-                if val is None and d == today_day and live_hour == h and live_total is not None and live_total >= t_cur:
-                    val = live_total - t_cur
-            row_arr.append(val)
-        arrivals.append(row_arr)
-        active.append(row_act)
-
-    def summarize_matrix(matrix):
-        best = (-1, None, None)
-        filled = 0
-        col_sum = [0] * 24
-        col_cnt = [0] * 24
-        for di, row in enumerate(matrix):
-            for h, v in enumerate(row):
-                if v is None:
-                    continue
-                filled += 1
-                col_sum[h] += v
-                col_cnt[h] += 1
-                if v > best[0]:
-                    best = (v, day_keys[di], h)
-        avg_by_hour = [
-            round(col_sum[h] / col_cnt[h], 1) if col_cnt[h] else None
-            for h in range(24)
-        ]
-        busiest = max(
-            ((v, h) for h, v in enumerate(avg_by_hour) if v is not None),
-            default=(0, None),
-        )
-        return dict(
-            max=max(0, best[0]),
-            peak_day=best[1],
-            peak_hour=best[2],
-            filled_cells=filled,
-            avg_by_hour=avg_by_hour,
-            busiest_avg=busiest[0],
-            busiest_avg_hour=busiest[1],
-        )
-
     return dict(
-        days=day_keys,
+        by=by,
+        day_count=days_n,
         hours=list(range(24)),
-        group=group,
-        arrivals=arrivals,
-        active=active,
+        departments=departments,
         summary=dict(
-            arrivals=summarize_matrix(arrivals),
-            active=summarize_matrix(active),
+            total_visits=total_visits,
+            dept_count=len(departments),
+            peak_value=peak_val,
+            peak_avg=round(peak_val / days_n, 1) if peak_val else 0,
+            peak_dept=peak_dept,
+            peak_hour=peak_hour,
+            hour_totals=hour_totals,
+            hour_avg=[round(v / days_n, 1) for v in hour_totals],
+            busiest_hour=busiest_hour,
+            busiest_hour_total=hour_totals[busiest_hour] if busiest_hour is not None else 0,
+            busiest_hour_avg=round(hour_totals[busiest_hour] / days_n, 1)
+            if busiest_hour is not None
+            else 0,
         ),
     )
 
 
-def demo_hourly_history(days_list, today_day, current_hour):
-    """Deterministic hospital OPD circadian curve for DEMO heatmap fallback."""
-    import random
+def department_heatmap_query(cfg, start_day, end_day, by: str = "spclty"):
+    if by not in HEATMAP_MODES:
+        raise ValueError("invalid mode")
+    if by == "kskdepartment":
+        sql = """SELECT
+          COALESCE(NULLIF(TRIM(o.main_dep), ''), '-') AS code,
+          COALESCE(NULLIF(TRIM(k.department), ''), NULLIF(TRIM(o.main_dep), ''), 'ไม่ระบุ') AS name,
+          HOUR(o.vsttime) AS hr,
+          COUNT(*) AS cnt
+        FROM ovst o
+        LEFT JOIN kskdepartment k ON k.depcode = o.main_dep
+        WHERE o.vstdate BETWEEN %(start)s AND %(end)s AND o.vsttime IS NOT NULL
+        GROUP BY code, name, hr"""
+    else:
+        sql = """SELECT
+          COALESCE(NULLIF(TRIM(o.spclty), ''), '-') AS code,
+          COALESCE(NULLIF(TRIM(sp.name), ''), NULLIF(TRIM(o.spclty), ''), 'ไม่ระบุ') AS name,
+          HOUR(o.vsttime) AS hr,
+          COUNT(*) AS cnt
+        FROM ovst o
+        LEFT JOIN spclty sp ON sp.spclty = o.spclty
+        WHERE o.vstdate BETWEEN %(start)s AND %(end)s AND o.vsttime IS NOT NULL
+        GROUP BY code, name, hr"""
+    with connect(cfg) as db, db.cursor() as c:
+        c.execute("SET SESSION max_statement_time=45")
+        c.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        c.execute(sql, {"start": start_day, "end": end_day})
+        return c.fetchall()
 
-    curve = [
-        2, 1, 1, 1, 2, 4, 12, 34, 68, 86, 79, 54,
-        28, 49, 44, 31, 18, 12, 9, 7, 5, 4, 3, 2,
+
+def demo_dept_heatmap(start_day, end_day, by: str = "spclty"):
+    import random
+    from datetime import timedelta
+
+    spclty_specs = [
+        ("01", "ตรวจโรคทั่วไป", 1.0, "opd"),
+        ("02", "อายุรกรรม", 0.78, "opd"),
+        ("12", "อุบัติเหตุและฉุกเฉิน", 0.42, "er"),
+        ("03", "ศัลยกรรม", 0.45, "opd"),
+        ("04", "กุมารเวชกรรม", 0.48, "opd"),
+        ("09", "ทันตกรรม", 0.36, "clinic"),
+        ("05", "สูติ-นรีเวชกรรม", 0.34, "clinic"),
+        ("08", "กระดูกและข้อ", 0.30, "clinic"),
+        ("06", "จักษุ", 0.24, "clinic"),
+        ("07", "หู คอ จมูก", 0.20, "clinic"),
     ]
-    out = {}
-    for d in days_list:
-        rng = random.Random(int(d.strftime("%Y%m%d")) + 71)
-        wknd = 0.42 if d.weekday() >= 5 else (1.15 if d.weekday() == 0 else 1.0)
-        cum_all = 0
-        cum_er = 0
-        cum_admit = 0
-        cum_refer = 0
-        max_h = current_hour if d == today_day else 23
-        for h in range(max_h + 1):
-            add_all = max(0, int(round(curve[h] * wknd * rng.uniform(0.82, 1.18))))
-            add_er = max(0, int(round(add_all * (0.35 if h < 7 or h >= 17 else 0.08))))
-            add_admit = max(0, int(round(add_all * 0.03)))
-            add_refer = max(0, int(round(add_all * 0.008)))
-            in_flight = max(1, int(round(add_all * (1.35 if 8 <= h <= 11 else 0.9))))
-            cum_all += add_all
-            cum_er += add_er
-            cum_admit += add_admit
-            cum_refer += add_refer
-            active_all = min(cum_all, in_flight)
-            exited_all = max(0, cum_all - active_all)
-            home_all = max(0, exited_all - cum_admit - cum_refer)
-            cum_opd = max(0, cum_all - cum_er)
-            active_opd = min(cum_opd, max(0, int(round(active_all * 0.9))))
-            home_opd = max(0, cum_opd - active_opd)
-            active_er = min(cum_er, max(0, active_all - active_opd))
-            home_er = max(0, cum_er - active_er)
-            out[f"{d}T{h:02}"] = {
-                "groups": {
-                    "all": {
-                        "total": cum_all,
-                        "nodes": {
-                            "home": {"record": home_all},
-                            "admit": {"record": cum_admit},
-                            "refer": {"record": cum_refer},
-                        },
-                    },
-                    "outpatient": {
-                        "total": cum_opd,
-                        "nodes": {"home": {"record": home_opd}},
-                    },
-                    "er": {
-                        "total": cum_er,
-                        "nodes": {"home": {"record": home_er}},
-                    },
-                    "admit": {"total": cum_admit, "nodes": {}},
-                    "refer": {"total": cum_refer, "nodes": {}},
-                }
-            }
+    ksk_specs = [
+        ("062", "ห้องตรวจโรคทั่วไป", 0.85, "opd"),
+        ("018", "คลินิกเบาหวาน/ความดัน", 0.72, "morning"),
+        ("063", "จุดคัดกรอง OPD", 0.65, "opd"),
+        ("011", "ห้องฉุกเฉิน ER", 0.44, "er"),
+        ("017", "คลินิกอายุรกรรม", 0.46, "opd"),
+        ("022", "คลินิกกุมารเวชกรรม", 0.40, "opd"),
+        ("019", "คลินิกศัลยกรรม", 0.36, "opd"),
+        ("030", "คลินิกทันตกรรม", 0.34, "clinic"),
+        ("023", "คลินิกฝากครรภ์/สูติ", 0.30, "morning"),
+        ("043", "คลินิกกระดูกและข้อ", 0.28, "clinic"),
+        ("051", "ส่งเสริมสุขภาพ", 0.26, "morning"),
+        ("055", "คลินิกจักษุ", 0.22, "clinic"),
+    ]
+    curves = {
+        "opd": [0, 0, 0, 0, 0, 0, 4, 18, 38, 46, 40, 26, 12, 24, 21, 14, 6, 3, 2, 1, 0, 0, 0, 0],
+        "morning": [0, 0, 0, 0, 0, 0, 6, 26, 48, 52, 34, 16, 4, 6, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+        "clinic": [0, 0, 0, 0, 0, 0, 1, 10, 26, 34, 30, 18, 5, 20, 18, 12, 2, 0, 0, 0, 0, 0, 0, 0],
+        "er": [3, 2, 2, 2, 3, 4, 6, 8, 10, 11, 10, 9, 8, 9, 10, 11, 12, 11, 10, 9, 7, 6, 5, 4],
+    }
+    specs = ksk_specs if by == "kskdepartment" else spclty_specs
+    n_days = (end_day - start_day).days + 1
+    out = []
+    for i in range(n_days):
+        d = start_day + timedelta(days=i)
+        rng = random.Random(int(d.strftime("%Y%m%d")) + (31 if by == "kskdepartment" else 17))
+        wknd = 0.35 if d.weekday() >= 5 else (1.15 if d.weekday() == 0 else 1.0)
+        for code, name, weight, kind in specs:
+            day_scale = 0.9 if (kind == "er" and d.weekday() >= 5) else wknd
+            for h, base in enumerate(curves[kind]):
+                if base == 0:
+                    continue
+                cnt = int(round(base * weight * day_scale * rng.uniform(0.75, 1.25)))
+                if cnt > 0:
+                    out.append({"code": code, "name": name, "hr": h, "cnt": cnt})
     return out

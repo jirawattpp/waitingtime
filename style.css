@@ -21,7 +21,7 @@ header {
 }
 header section,
 main {
-  width: min(1240px, 94%);
+  width: min(1320px, 96%);
   margin: auto;
 }
 header section,
@@ -125,6 +125,38 @@ button:disabled {
 header button {
   background: transparent;
   border-color: #62888e;
+  color: white;
+}
+header button:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: #8fd4c9;
+  color: white;
+}
+.topNav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.topNav a {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 7px 12px;
+  background: transparent;
+  color: #e4f4f1;
+  font-weight: 500;
+}
+.topNav a:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(143, 212, 201, 0.4);
+  color: white;
+}
+.topNav a.active,
+.topNav a.active:hover {
+  background: #0f766e;
+  border-color: #3dc0ab;
+  color: white;
+  font-weight: 600;
 }
 .primary,
 .metrics > div:first-child {
@@ -369,11 +401,7 @@ pre {
 .sqlEditor select {max-width:100%}
 
 .flowPage {color:#273a50; min-height:100vh; background:#f4f6fa}
-.flowPage header {background:#205f89}
-.flowPage header section,.flowPage main {width:96%;max-width:1800px}
-.flowPage header section {min-height:72px}
-.flowPage header a:first-child {padding:5px 10px;border:1px solid #ffffff66;border-radius:6px}
-.flowPage header small {color:#daf2ff}
+.flowPage main {width:96%;max-width:1800px}
 .flowPage article {padding:16px 22px;border:0;border-radius:14px;margin:12px 0;box-shadow:0 2px 12px #2b476609}
 .flowTools .row {margin:0;gap:8px}
 .flowTools .row+.row {margin-top:12px;color:#52647a;font-size:14px;gap:14px}

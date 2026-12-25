@@ -142,11 +142,15 @@ try {
   // Test public Heat Map page on desktop and mobile
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByRole("link", { name: "Heat Map", exact: true }).click();
-  await page.getByText("Heat Map จำนวนผู้รับบริการรายชั่วโมง").waitFor();
+  await page.getByText("Heat Map จำนวนผู้รับบริการรายชั่วโมงแยกตามแผนก").waitFor();
   await page.locator(".heatmapCanvas canvas").first().waitFor();
-  await page.getByRole("button", { name: "คนอยู่ในระบบ ณ ชั่วโมงนั้น", exact: true }).click();
-  await page.getByRole("button", { name: "7 วัน", exact: true }).click();
-  await page.getByRole("button", { name: "ฉุกเฉิน", exact: true }).click();
+  const kskLoaded = page.waitForResponse(
+    (r) => r.url().includes("/api/heatmap?by=kskdepartment") && r.ok(),
+  );
+  await page.getByRole("button", { name: "kskdepartment (ห้องตรวจ/จุดบริการ)", exact: true }).click();
+  await kskLoaded;
+  await page.getByRole("button", { name: "เฉลี่ย/วัน", exact: true }).click();
+  await page.getByRole("button", { name: "วันนี้", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert(
     await page.evaluate(

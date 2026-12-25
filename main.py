@@ -5,7 +5,15 @@ from pathlib import Path
 import reports
 import base64
 import instrument
-from flow import snapshot, Diagram, mapped, build_heatmap, demo_hourly_history, FILTERS as FLOW_FILTERS
+from flow import (
+    snapshot,
+    Diagram,
+    mapped,
+    build_dept_heatmap,
+    department_heatmap_query,
+    demo_dept_heatmap,
+    HEATMAP_MODES,
+)
 from cryptography.fernet import Fernet
 from pymysql import MySQLError
 import hashlib
@@ -1638,43 +1646,39 @@ def public_stat(row, goal):
     return public
 
 
+heatmap_cache: dict[tuple, tuple[float, dict]] = {}
+
+
 @app.get("/api/heatmap")
-def heatmap_data(days_count: int = 14, group: str = "all", days: int | None = None):
-    n = days if days is not None else days_count
-    if not 1 <= n <= 31:
+def heatmap_data(by: str = "spclty", days: int = 7, offset: int = 0):
+    if by not in HEATMAP_MODES:
+        raise HTTPException(422, "เลือกได้เฉพาะ spclty หรือ kskdepartment")
+    if not 1 <= days <= 31 or not 0 <= offset <= 30:
         raise HTTPException(422, "เลือกช่วงได้ 1–31 วัน")
-    if group not in FLOW_FILTERS:
-        raise HTTPException(422, "กลุ่มผู้รับบริการไม่ถูกต้อง")
-    current = now()
-    end_day = current.date()
-    start_day = end_day - timedelta(days=n - 1)
-    day_list = [start_day + timedelta(days=i) for i in range(n)]
-    lo, hi = f"{start_day}T00", f"{end_day}T23"
-    with db.connect() as c:
-        stored = {
-            k: data
-            for k, data in c.execute(
-                select(flow_hours.c.key, flow_hours.c.data).where(
-                    flow_hours.c.key.between(lo, hi)
-                )
-            )
-        }
-    has_real = len(stored) >= 24 if DEMO else len(stored) > 0
-    if DEMO and len(stored) < 24:
-        stored = demo_hourly_history(day_list, end_day, current.hour)
-        live = None
+    end_day = today() - timedelta(days=offset)
+    start_day = end_day - timedelta(days=days - 1)
+    cache_key = (by, str(start_day), str(end_day), DEMO)
+    cached = heatmap_cache.get(cache_key)
+    if cached and cached[0] > time.time():
+        result = cached[1]
     else:
-        cached = get(settings, "flow", {})
-        live = (
-            public_flow(cached, get(settings, "diagram", {}))
-            if cached.get("day") == str(end_day)
-            else None
-        )
+        if DEMO:
+            raw = demo_dept_heatmap(start_day, end_day, by)
+        else:
+            try:
+                raw = department_heatmap_query(connection(), start_day, end_day, by)
+            except Exception:
+                raise HTTPException(
+                    503, "อ่านข้อมูล Heat Map จาก HOSxP XE4 ไม่สำเร็จ"
+                ) from None
+        result = build_dept_heatmap(raw, days, by)
+        heatmap_cache[cache_key] = (time.time() + 60, result)
     return dict(
         hospital=config().hospital,
         demo=DEMO,
-        has_real_data=has_real,
-        **build_heatmap(stored, day_list, group, live=live, today_day=end_day),
+        start=str(start_day),
+        end=str(end_day),
+        **result,
     )
 
 

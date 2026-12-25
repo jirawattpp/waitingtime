@@ -7,8 +7,8 @@ import {
   VisualMapComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { ArrowLeft, Flame, Lock, Clock3, TrendingUp, Calendar } from "lucide-react";
-import { version as appVersion } from "./version.json";
+import { Clock3, TrendingUp, Building2 } from "lucide-react";
+import { TopHeader } from "./header";
 
 echarts.use([
   HeatmapChart,
@@ -19,31 +19,30 @@ echarts.use([
   CanvasRenderer,
 ]);
 
-const GROUPS: Record<string, string> = {
-  all: "ทั้งหมด",
-  outpatient: "ผู้ป่วยนอก",
-  er: "ฉุกเฉิน",
-  admit: "Admit",
-  refer: "Refer",
-};
-
-const METRICS: Record<string, { label: string; desc: string; unit: string }> = {
-  arrivals: {
-    label: "ผู้รับบริการใหม่รายชั่วโมง",
-    desc: "คำนวณจากผลต่างยอดสะสมของ flow_hours ระหว่างชั่วโมงถัดไปกับชั่วโมงนั้น (ชั่วโมงที่ขาด snapshot จะเว้นว่าง)",
-    unit: "ราย/ชม.",
+const MODES: Record<string, { label: string; short: string; desc: string }> = {
+  spclty: {
+    label: "spclty (แผนกเฉพาะทาง)",
+    short: "spclty",
+    desc: "แยกตามรหัสแผนกเฉพาะทาง (ovst.spclty → spclty.name) เรียงตามชื่อแผนก",
   },
-  active: {
-    label: "คนอยู่ในระบบ ณ ชั่วโมงนั้น",
-    desc: "จำนวนผู้รับบริการที่ยังอยู่ในจุดบริการ (ยังไม่กลับบ้าน/Admit/Refer) ณ ต้นชั่วโมงจาก flow_hours",
-    unit: "รายในระบบ",
+  kskdepartment: {
+    label: "kskdepartment (ห้องตรวจ/จุดบริการ)",
+    short: "kskdepartment",
+    desc: "แยกตามห้องตรวจหลัก (ovst.main_dep → kskdepartment.department) เรียงตามชื่อแผนก",
   },
 };
 
-function shortThaiDay(isoDay: string) {
+const RANGES: { id: string; label: string; days: number; offset: number }[] = [
+  { id: "today", label: "วันนี้", days: 1, offset: 0 },
+  { id: "yesterday", label: "เมื่อวาน", days: 1, offset: 1 },
+  { id: "7d", label: "7 วัน", days: 7, offset: 0 },
+  { id: "14d", label: "14 วัน", days: 14, offset: 0 },
+  { id: "30d", label: "30 วัน", days: 30, offset: 0 },
+];
+
+function shortThaiDate(isoDay: string) {
   const dt = new Date(isoDay + "T00:00:00+07:00");
   return dt.toLocaleDateString("th-TH", {
-    weekday: "short",
     day: "numeric",
     month: "short",
     timeZone: "Asia/Bangkok",
@@ -57,19 +56,26 @@ function hourLabel(h: number | null | undefined) {
   return `${a}:00–${b}:00`;
 }
 
+function clipName(s: string, maxLen: number) {
+  return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
+}
+
 export function Heatmap() {
-  const [days, setDays] = useState(14);
-  const [group, setGroup] = useState("all");
-  const [metric, setMetric] = useState<"arrivals" | "active">("arrivals");
+  const [by, setBy] = useState<"spclty" | "kskdepartment">("spclty");
+  const [rangeId, setRangeId] = useState("7d");
+  const [metric, setMetric] = useState<"counts" | "avg">("counts");
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
   const mapRef = useRef<HTMLDivElement>(null);
   const avgRef = useRef<HTMLDivElement>(null);
 
+  const range = RANGES.find((r) => r.id === rangeId) || RANGES[2];
+  const effectiveMetric = range.days === 1 ? "counts" : metric;
+
   useEffect(() => {
     let active = true;
     setError("");
-    fetch(`/api/heatmap?days=${days}&group=${group}`)
+    fetch(`/api/heatmap?by=${by}&days=${range.days}&offset=${range.offset}`)
       .then((r) => {
         if (!r.ok) throw new Error("โหลดข้อมูล Heat Map ไม่สำเร็จ");
         return r.json();
@@ -83,53 +89,61 @@ export function Heatmap() {
     return () => {
       active = false;
     };
-  }, [days, group]);
+  }, [by, range.days, range.offset]);
 
   useEffect(() => {
     if (!data || !mapRef.current) return;
     const chart = echarts.init(mapRef.current);
-    const matrix: (number | null)[][] = data[metric] || [];
-    const sum = data.summary?.[metric] || { max: 0 };
-    const maxVal = Math.max(1, sum.max || 0);
-    const yLabels = (data.days as string[]).map(shortThaiDay);
+    const depts: any[] = data.departments || [];
+    const narrow = window.innerWidth < 760;
+    const yLabels = depts.map((d) =>
+      clipName(`${d.code} ${d.name}`, narrow ? 15 : 24),
+    );
     const xLabels = Array.from({ length: 24 }, (_, h) =>
       String(h).padStart(2, "0"),
     );
     const points: [number, number, number | string][] = [];
-    matrix.forEach((row, yi) => {
-      row.forEach((v, xi) => {
-        points.push([xi, yi, v === null ? "-" : v]);
+    let maxVal = 0;
+    depts.forEach((dept, yi) => {
+      const series: number[] = dept[effectiveMetric] || [];
+      series.forEach((v, xi) => {
+        if (v > maxVal) maxVal = v;
+        points.push([xi, yi, v > 0 ? v : "-"]);
       });
     });
-    const narrow = window.innerWidth < 760;
-    const showLabel = !narrow && data.days.length <= 14;
 
     chart.setOption({
       animation: false,
       tooltip: {
         position: "top",
         formatter: (p: any) => {
-          const [xi, yi, val] = p.value;
-          const dayIso = data.days[yi];
-          const dayStr = shortThaiDay(dayIso);
-          const slot = hourLabel(xi);
-          if (val === "-" || val === undefined || val === null) {
-            return `<b>${dayStr}</b> · ${slot}<br/>ไม่มีข้อมูล snapshot`;
-          }
-          return `<b>${dayStr}</b> · ${slot}<br/>${METRICS[metric].label}: <b>${Number(val).toLocaleString()}</b> ${METRICS[metric].unit}`;
+          const [xi, yi] = p.value;
+          const dept = depts[yi];
+          if (!dept) return "";
+          const total = dept.counts[xi] ?? 0;
+          const avg = dept.avg[xi] ?? 0;
+          const pct = dept.total ? ((total / dept.total) * 100).toFixed(1) : "0.0";
+          return (
+            `<b>${dept.code} · ${dept.name}</b><br/>` +
+            `ช่วงเวลา ${hourLabel(xi)}<br/>` +
+            `ยอดรวม: <b>${total.toLocaleString()}</b> Visit (${pct}% ของแผนก)` +
+            (data.day_count > 1 ? `<br/>เฉลี่ย: <b>${avg}</b> ราย/วัน` : "")
+          );
         },
       },
       grid: {
-        top: 14,
-        left: narrow ? 78 : 108,
+        top: 34,
+        left: narrow ? 118 : 196,
         right: narrow ? 14 : 24,
-        bottom: 62,
+        bottom: 48,
       },
       xAxis: {
         type: "category",
+        position: "top",
         data: xLabels,
         splitArea: { show: true },
         axisLabel: {
+          margin: 10,
           color: "#365661",
           fontSize: narrow ? 10 : 12,
           interval: narrow ? 2 : 0,
@@ -147,8 +161,8 @@ export function Heatmap() {
       },
       visualMap: {
         min: 0,
-        max: maxVal,
-        calculable: true,
+        max: Math.max(1, maxVal),
+        calculable: false,
         orient: "horizontal",
         left: "center",
         bottom: 4,
@@ -160,11 +174,11 @@ export function Heatmap() {
       },
       series: [
         {
-          name: METRICS[metric].label,
+          name: MODES[data.by]?.short || by,
           type: "heatmap",
           data: points,
           label: {
-            show: showLabel,
+            show: !narrow,
             fontSize: 11,
             color: "#15303a",
             formatter: (p: any) => (p.value[2] === "-" ? "" : p.value[2]),
@@ -189,27 +203,31 @@ export function Heatmap() {
       window.removeEventListener("resize", onResize);
       chart.dispose();
     };
-  }, [data, metric]);
+  }, [data, effectiveMetric]);
 
   useEffect(() => {
     if (!data || !avgRef.current) return;
     const chart = echarts.init(avgRef.current);
-    const avg: (number | null)[] = data.summary?.[metric]?.avg_by_hour || [];
+    const barValues: number[] =
+      effectiveMetric === "avg"
+        ? data.summary?.hour_avg || []
+        : data.summary?.hour_totals || [];
     const xLabels = Array.from({ length: 24 }, (_, h) =>
       String(h).padStart(2, "0") + ":00",
     );
     const narrow = window.innerWidth < 760;
+    const unit = effectiveMetric === "avg" ? "ราย/วัน" : "Visit";
     chart.setOption({
       animation: false,
       tooltip: {
         trigger: "axis",
         formatter: (items: any[]) => {
           const item = items[0];
-          if (!item || item.value == null) return `${item?.name ?? ""}: ไม่มีข้อมูล`;
-          return `<b>${hourLabel(item.dataIndex)}</b><br/>เฉลี่ย ${item.value} ${METRICS[metric].unit}`;
+          if (!item) return "";
+          return `<b>${hourLabel(item.dataIndex)}</b><br/>รวมทุกแผนก: <b>${Number(item.value).toLocaleString()}</b> ${unit}`;
         },
       },
-      grid: { top: 14, left: 42, right: 16, bottom: 32 },
+      grid: { top: 14, left: 48, right: 16, bottom: 32 },
       xAxis: {
         type: "category",
         data: xLabels,
@@ -227,9 +245,9 @@ export function Heatmap() {
       series: [
         {
           type: "bar",
-          data: avg,
+          data: barValues,
           itemStyle: {
-            color: metric === "arrivals" ? "#0f8c7a" : "#256d96",
+            color: data.by === "kskdepartment" ? "#1c6b8f" : "#0f8c7a",
             borderRadius: [4, 4, 0, 0],
           },
         },
@@ -241,75 +259,66 @@ export function Heatmap() {
       window.removeEventListener("resize", onResize);
       chart.dispose();
     };
-  }, [data, metric]);
+  }, [data, effectiveMetric]);
 
-  const sum = data?.summary?.[metric];
-  const chartHeight = Math.max(340, (data?.days?.length || 14) * 28 + 96);
+  const sum = data?.summary;
+  const deptCount = data?.departments?.length || 10;
+  const chartHeight = Math.max(320, deptCount * 30 + 102);
 
   return (
     <div className="heatmapPage">
-      <header>
-        <section>
-          <a className="brand" href="/">
-            <Flame size={32} />
-            <div>
-              {data?.hospital || "โรงพยาบาลวังทอง"}
-              <small>Heat Map ผู้รับบริการรายชั่วโมง · v{appVersion}</small>
-            </div>
-          </a>
-          {data?.demo && <strong>ข้อมูลจำลอง</strong>}
-          <span className="space" />
-          <a href="/">
-            <ArrowLeft size={17} /> Dashboard
-          </a>
-          <a href="/flow">ผังผู้ป่วย</a>
-          <a href="/admin">
-            <Lock size={15} /> ผู้ดูแลระบบ
-          </a>
-        </section>
-      </header>
+      <TopHeader hospital={data?.hospital} demo={data?.demo} />
       <main>
-        <h1>Heat Map จำนวนผู้รับบริการรายชั่วโมง</h1>
+        <h1>Heat Map จำนวนผู้รับบริการรายชั่วโมงแยกตามแผนก</h1>
         <article className="heatmapControls">
           <div className="row">
-            {(["arrivals", "active"] as const).map((k) => (
+            {(["spclty", "kskdepartment"] as const).map((k) => (
               <button
                 key={k}
                 type="button"
-                aria-pressed={metric === k}
-                className={metric === k ? "primary" : ""}
-                onClick={() => setMetric(k)}
+                aria-pressed={by === k}
+                className={by === k ? "primary" : ""}
+                onClick={() => setBy(k)}
               >
-                {METRICS[k].label}
+                {MODES[k].label}
               </button>
             ))}
             <span className="space" />
-            {[7, 14, 30].map((n) => (
+            {RANGES.map((r) => (
               <button
-                key={n}
+                key={r.id}
                 type="button"
-                aria-pressed={days === n}
-                className={days === n ? "primary" : ""}
-                onClick={() => setDays(n)}
+                aria-pressed={rangeId === r.id}
+                className={rangeId === r.id ? "primary" : ""}
+                onClick={() => setRangeId(r.id)}
               >
-                {n} วัน
+                {r.label}
               </button>
             ))}
           </div>
-          <div className="row">
-            {Object.entries(GROUPS).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={group === k}
-                className={group === k ? "primary" : ""}
-                onClick={() => setGroup(k)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="row spread">
+            <small>{MODES[by].desc}</small>
+            {range.days > 1 && (
+              <div className="row" style={{ margin: 0 }}>
+                <button
+                  type="button"
+                  aria-pressed={metric === "counts"}
+                  className={metric === "counts" ? "primary" : ""}
+                  onClick={() => setMetric("counts")}
+                >
+                  ยอดรวม
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={metric === "avg"}
+                  className={metric === "avg" ? "primary" : ""}
+                  onClick={() => setMetric("avg")}
+                >
+                  เฉลี่ย/วัน
+                </button>
+              </div>
+            )}
           </div>
-          <small>{METRICS[metric].desc}</small>
         </article>
 
         {error && <p className="notice">{error}</p>}
@@ -319,48 +328,67 @@ export function Heatmap() {
             <section className="heatmapCards">
               <div>
                 <small>
-                  <TrendingUp size={16} /> ชั่วโมงพีคสูงสุด
+                  <TrendingUp size={16} /> แผนก/ชั่วโมงพีคสูงสุด
                 </small>
-                <b>{sum.max.toLocaleString()}</b>
+                <b>
+                  {(effectiveMetric === "avg"
+                    ? sum.peak_avg
+                    : sum.peak_value
+                  ).toLocaleString()}
+                </b>
                 <small>
-                  {sum.peak_day
-                    ? `${shortThaiDay(sum.peak_day)} · ${hourLabel(sum.peak_hour)}`
+                  {sum.peak_dept
+                    ? `${sum.peak_dept} · ${hourLabel(sum.peak_hour)}`
                     : "ยังไม่มีข้อมูล"}
                 </small>
               </div>
               <div>
                 <small>
-                  <Clock3 size={16} /> ช่วงเวลาหนาแน่นเฉลี่ยสูงสุด
+                  <Clock3 size={16} /> ชั่วโมงรวมทุกแผนกสูงสุด
                 </small>
-                <b>{hourLabel(sum.busiest_avg_hour)}</b>
+                <b>{hourLabel(sum.busiest_hour)}</b>
                 <small>
-                  เฉลี่ย {sum.busiest_avg.toLocaleString()} {METRICS[metric].unit}
+                  {(effectiveMetric === "avg"
+                    ? sum.busiest_hour_avg
+                    : sum.busiest_hour_total
+                  ).toLocaleString()}{" "}
+                  {effectiveMetric === "avg" ? "ราย/วัน" : "Visit"}
                 </small>
               </div>
               <div>
                 <small>
-                  <Calendar size={16} /> ชั่วโมงที่มีข้อมูล
+                  <Building2 size={16} /> จำนวนแผนกและยอดรวม
                 </small>
-                <b>{sum.filled_cells.toLocaleString()}</b>
+                <b>{sum.total_visits.toLocaleString()}</b>
                 <small>
-                  จาก {(data.days.length * 24).toLocaleString()} ช่อง ({data.days.length} วัน)
+                  {sum.dept_count} แผนก ·{" "}
+                  {data.start === data.end
+                    ? shortThaiDate(data.start)
+                    : `${shortThaiDate(data.start)} – ${shortThaiDate(data.end)}`}
                 </small>
               </div>
             </section>
 
             <article className="heatmapBox">
               <h2>
-                ตารางความหนาแน่นรายชั่วโมง · {GROUPS[data.group] ?? GROUPS[group]} ({data.days.length} วันล่าสุด)
+                ความหนาแน่นรายชั่วโมง · {MODES[data.by]?.label}
               </h2>
-              <div
-                ref={mapRef}
-                className="heatmapCanvas"
-                style={{ height: chartHeight }}
-              />
+              {data.departments.length === 0 ? (
+                <small>ยังไม่มีข้อมูลผู้รับบริการในช่วงวันที่เลือก</small>
+              ) : (
+                <div
+                  ref={mapRef}
+                  className="heatmapCanvas"
+                  style={{ height: chartHeight }}
+                />
+              )}
             </article>
 
             <article className="heatmapAvg">
-              <h2>ค่าเฉลี่ยรายชั่วโมง (00:00–23:00)</h2>
+              <h2>
+                รวมทุกแผนกรายชั่วโมง (00:00–23:00 ·{" "}
+                {effectiveMetric === "avg" ? "เฉลี่ยต่อวัน" : "ยอดรวม"})
+              </h2>
               <div ref={avgRef} style={{ height: 220, width: "100%" }} />
             </article>
           </>

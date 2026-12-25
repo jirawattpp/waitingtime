@@ -1,7 +1,6 @@
-import { version as appVersion } from "./version.json";
+import { TopHeader } from "./header";
 import React, { useState, useEffect, useRef } from "react";
 import {
-  ArrowLeft,
   Ambulance,
   ClipboardList,
   HeartPulse,
@@ -472,24 +471,7 @@ export function Flow() {
     return <main>{error ? "โหลดผังไม่สำเร็จ" : "กำลังโหลดผัง…"}</main>;
   return (
     <div className="flowPage">
-      <header>
-        <section>
-          <a href={admin ? "/flow" : "/"}>
-            <ArrowLeft size={17} />
-            ย้อนกลับ
-          </a>
-          <div className="brand">
-            ผังการไหลของผู้ป่วยนอก (OPD Workflow)<small>{data?.hospital} · v{appVersion}</small>
-          </div>
-          {data?.demo && <strong>ข้อมูลจำลอง</strong>}
-          <span className="space" />
-          <a href="/">หน้าหลัก</a>
-          <a href="/heatmap">Heat Map</a>
-          <a href={admin ? "/admin/settings" : "/admin"}>
-            {admin ? "ตั้งค่าระบบ" : "ผู้ดูแลระบบ"}
-          </a>
-        </section>
-      </header>
+      <TopHeader hospital={data?.hospital} demo={data?.demo} />
       <main>
         <article className="flowTools">
           <div className="row">
