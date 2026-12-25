@@ -20,3 +20,7 @@
 !accident.py
 !accident.tsx
 !sql/accident.sql
+!header.tsx
+!heatmap.tsx
+!his_connect.tsx
+!his_connect.py
